@@ -2743,6 +2743,7 @@ function _snapshotSummary(snap){
   return {
     history: ((snap && snap.history) || []).length,
     bookmarks: ((snap && snap.bookmarks) || []).length,
+    authors: ((snap && snap.authors) || []).length,   // full roster (not just favourites)
     favs: ((snap && snap.favs) || []).length,
     when: snap && snap.exportedAt ? new Date(snap.exportedAt).toLocaleString() : 'unknown date',
   };
@@ -2756,10 +2757,10 @@ async function confirmAndRestore(snap, sourceLabel){
   const ok = confirm(
     'Restore from ' + sourceLabel + '\n\n' +
     'The backup holds:\n' +
-    '   ' + s.history + ' items \u00b7 ' + s.bookmarks + ' bookmarks \u00b7 ' + s.favs + ' saved authors\n' +
+    '   ' + s.history + ' items \u00b7 ' + s.bookmarks + ' bookmarks \u00b7 ' + s.authors + ' authors\n' +
     '   saved ' + s.when + '\n\n' +
     'This browser currently holds:\n' +
-    '   ' + now.history + ' items \u00b7 ' + now.bookmarks + ' bookmarks \u00b7 ' + now.favs + ' saved authors\n\n' +
+    '   ' + now.history + ' items \u00b7 ' + now.bookmarks + ' bookmarks \u00b7 ' + now.authors + ' authors\n\n' +
     'Everything here will be REPLACED by the backup \u2014 not merged.\n\n' +
     'A rescue copy of the current state will download first, so this can be undone.\n\n' +
     'Restore now?'
@@ -5285,6 +5286,7 @@ let _hlCollapsed = {};   // recId -> true when a group is collapsed
 let _noteFilter = { authors:[], q:'' };   // Notes section filter
 let _noteCollapsed = {};   // recId -> true when a note row is collapsed
 let _pasFilter = { authors:[], q:'' };   // Saved-passages section filter
+let _pasCollapsed = {};   // passage id -> true when a passage row is collapsed (default collapsed)
 
 function recSearchText(rec){
   let t = (rec.authorName || '') + ' ' + (rec.book || '') + ' ' + (rec.title || '') + ' ' + (rec.q || '') + ' ' + (rec.r || '') + ' ' + (rec.note || '');
@@ -5938,12 +5940,18 @@ function renderPassagesSection(mount, list){
       : items.length + ' of ' + list.length + ' shown.';
     results.replaceChildren();
     if (!items.length){ results.appendChild(el('p', { class:'empty' }, 'None match.')); return; }
+    // Collapsed by default: a scannable list of passage headers; expand to read one
+    // and get its actions. A live search auto-expands so matches are visible.
+    const wrap = el('div', { class:'hlSec' });
     items.forEach(p => {
-      const card = el('div', { class:'passCard' });
-      card.appendChild(el('div', { class:'passHead', style:{ color:(p.color || 'var(--accent)') } },
-        el('span', { class:'passWho' }, p.authorName || 'Unknown'),
-        el('span', { class:'passChap' }, (p.bookTitle ? p.bookTitle + ' · ' : '') + (p.chapter || ''))));
-      card.appendChild(el('div', { class:'passText' }, '«' + (p.text || '') + '»'));
+      const grp = el('div', { class:'hlGroup' });
+      const collapsed = q ? false : (_pasCollapsed[p.id] !== false);
+      const head = el('div', { class:'hlGroupHead', style:{ color:(p.color || 'var(--accent)') } },
+        el('span', { class:'hlChevron' }, collapsed ? '▸' : '▾'),
+        el('span', { class:'hlGroupWho' }, p.authorName || 'Unknown'),
+        el('span', { class:'hlGroupTitle' }, (p.bookTitle ? p.bookTitle + ' · ' : '') + (p.chapter || '')));
+      const bodyWrap = el('div', { class:'hlGroupItems', style: collapsed ? { display:'none' } : {} });
+      bodyWrap.appendChild(el('div', { class:'passText' }, '«' + (p.text || '') + '»'));
       const acts = el('div', { class:'searchActs' });
       const inBook = el('button', { class:'miniBtn' }, '📖 In book');
       inBook.addEventListener('click', () => openBookReader({ bookId:p.bookId, bookTitle:p.bookTitle, authorName:p.authorName, color:p.color, chapter:p.chapter, text:p.text }));
@@ -5959,9 +5967,17 @@ function renderPassagesSection(mount, list){
       const rm = el('button', { class:'miniBtn passRemove' }, 'Remove');
       rm.addEventListener('click', () => { Store.removePassage(p.id); renderBookmarks(); });
       acts.appendChild(rm);
-      card.appendChild(acts);
-      results.appendChild(card);
+      bodyWrap.appendChild(acts);
+      head.addEventListener('click', () => {
+        const next = !(_pasCollapsed[p.id] !== false);
+        _pasCollapsed[p.id] = next;
+        bodyWrap.style.display = next ? 'none' : '';
+        head.querySelector('.hlChevron').textContent = next ? '▸' : '▾';
+      });
+      grp.appendChild(head); grp.appendChild(bodyWrap);
+      wrap.appendChild(grp);
     });
+    results.appendChild(wrap);
   }
   draw();
 }
