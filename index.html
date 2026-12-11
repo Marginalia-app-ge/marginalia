@@ -5931,11 +5931,28 @@ function renderPassagesSection(mount, list){
   const results = el('div');
   mount.appendChild(countEl); mount.appendChild(results);
 
+  // Resolve a passage's author from its book when the stored name is blank (older
+  // saves from an answer's Sources could land as "Unknown"). Map loads async, then
+  // the list redraws with the right names.
+  let bmap = {};
+  booksList().then(bs => {
+    const m = {};
+    bs.forEach(b => { const a = AUTHORS[b.authorId]; if (a) m[(b.title || '').toLowerCase()] = { authorId:b.authorId, name:a.name, color:a.color }; });
+    bmap = m; draw();
+  }).catch(() => {});
+  const who = (p) => {
+    const nm = (p.authorName || '').trim();
+    if (nm) return { name:nm, color:p.color, authorId:p.authorId };
+    const hit = bmap[(p.bookTitle || '').toLowerCase()];
+    if (hit) return { name:hit.name, color:(p.color || hit.color), authorId:(p.authorId || hit.authorId) };
+    return { name:'Unknown', color:p.color, authorId:p.authorId };
+  };
+
   function draw(){
     const q = (_pasFilter.q || '').trim().toLowerCase();
     const authSet = new Set(_pasFilter.authors || []);
     const items = list.filter(p =>
-      (authSet.size === 0 || authSet.has(p.authorName)) &&
+      (authSet.size === 0 || authSet.has(who(p).name)) &&
       (!q || (p.text || '').toLowerCase().includes(q) || (p.chapter || '').toLowerCase().includes(q) || (p.bookTitle || '').toLowerCase().includes(q)));
     countEl.textContent = items.length === list.length
       ? list.length + (list.length === 1 ? ' saved passage.' : ' saved passages.')
@@ -5948,9 +5965,10 @@ function renderPassagesSection(mount, list){
     items.forEach(p => {
       const grp = el('div', { class:'hlGroup' });
       const collapsed = q ? false : (_pasCollapsed[p.id] !== false);
-      const head = el('div', { class:'hlGroupHead', style:{ color:(p.color || 'var(--accent)') } },
+      const w = who(p);
+      const head = el('div', { class:'hlGroupHead', style:{ color:(w.color || 'var(--accent)') } },
         el('span', { class:'hlChevron' }, collapsed ? '▸' : '▾'),
-        el('span', { class:'hlGroupWho' }, p.authorName || 'Unknown'),
+        el('span', { class:'hlGroupWho' }, w.name),
         el('span', { class:'hlGroupTitle' }, (p.bookTitle ? p.bookTitle + ' · ' : '') + (p.chapter || '')));
       const bodyWrap = el('div', { class:'hlGroupItems', style: collapsed ? { display:'none' } : {} });
       const passBody = el('div', { class:'passBody' });
@@ -5962,9 +5980,9 @@ function renderPassagesSection(mount, list){
       const copy = el('button', { class:'miniBtn' }, 'Copy');
       copy.addEventListener('click', () => { navigator.clipboard?.writeText(p.text || ''); toast('Copied'); });
       acts.appendChild(copy);
-      if (p.authorId && AUTHORS[p.authorId]){
-        const ask = el('button', { class:'miniBtn' }, 'Ask ' + _lastName(p.authorName));
-        ask.addEventListener('click', () => askAboutPassage({ authorId:p.authorId, bookId:p.bookId, bookTitle:p.bookTitle, chapter:p.chapter, text:p.text }));
+      if (w.authorId && AUTHORS[w.authorId]){
+        const ask = el('button', { class:'miniBtn' }, 'Ask ' + _lastName(w.name));
+        ask.addEventListener('click', () => askAboutPassage({ authorId:w.authorId, bookId:p.bookId, bookTitle:p.bookTitle, chapter:p.chapter, text:p.text }));
         acts.appendChild(ask);
       }
       const rm = el('button', { class:'miniBtn passRemove' }, 'Remove');
@@ -6436,16 +6454,25 @@ function savePassageBtn(info){
   const id = _passageId(info.bookTitle, info.chapter, info.text);
   const b = el('button', { class:'miniBtn savePassBtn' });
   const sync = () => { const on = Store.isPassageSaved(id); b.classList.toggle('on', on); b.textContent = on ? '★ Saved' : '☆ Save'; };
-  b.addEventListener('click', (e) => {
+  b.addEventListener('click', async (e) => {
     e.stopPropagation();
-    const on = Store.togglePassage({
+    if (Store.isPassageSaved(id)){ Store.removePassage(id); sync(); toast('Removed from saved'); return; }
+    // The passage belongs to a book; its rightful author is that book's owner — more
+    // reliable than the answering record's author (which can be blank on analyses).
+    let authorId = info.authorId || null, authorName = (info.authorName || '').trim(), color = info.color || '';
+    try {
+      const bs = await booksList();
+      const bk = (info.bookId && bs.find(x => x.id === info.bookId)) || bs.find(x => (x.title || '') === (info.bookTitle || ''));
+      if (bk){ const a = AUTHORS[bk.authorId]; if (a){ authorId = bk.authorId; authorName = a.name; color = color || a.color; } }
+    } catch {}
+    Store.savePassage({
       id, savedAt: Date.now(),
       bookId: info.bookId || null, bookTitle: info.bookTitle || '',
-      authorId: info.authorId || null, authorName: info.authorName || '', color: info.color || '',
+      authorId, authorName, color,
       chapter: info.chapter || '', text: info.text || ''
     });
     sync();
-    toast(on ? 'Passage saved' : 'Removed from saved');
+    toast('Passage saved');
   });
   sync();
   return b;
