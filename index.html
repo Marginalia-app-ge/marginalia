@@ -2098,7 +2098,9 @@ async function exportBooksIndex(){
   const books = (await booksListRaw()).filter(b => b.status !== 'indexing');   // complete books only
   const out = { format:'marginalia-books', version:1, exportedAt:new Date().toISOString(), books:[], chunks:[] };
   for (const b of books){
-    out.books.push({ id:b.id, authorId:b.authorId, authorName:(AUTHORS[b.authorId] && AUTHORS[b.authorId].name) || '',
+    out.books.push({ id:b.id, authorId:b.authorId,
+                     authorName:(AUTHORS[b.authorId] && AUTHORS[b.authorId].name) || '',
+                     authorColor:(AUTHORS[b.authorId] && AUTHORS[b.authorId].color) || '',
                      title:b.title, lang:b.lang, chunkCount:b.chunkCount, createdAt:b.createdAt });
     const cs = await chunksForBook(b.id);
     cs.forEach(c => {
@@ -2110,13 +2112,68 @@ async function exportBooksIndex(){
 }
 async function importBooksIndex(obj){
   if (!obj || obj.format !== 'marginalia-books' || !Array.isArray(obj.books)) throw new Error('Not a Marginalia books file.');
+  const norm = (s) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  // Index existing authors by name, so a book finds its author even if this device
+  // created that author independently (different id) — authors are keyed by a slug
+  // of their name, so same name ⇒ same id, but this also covers edge cases.
+  const byName = {};
+  Object.values(AUTHORS).forEach(a => { if (a && a.name) byName[norm(a.name)] = a.id; });
+  const created = [], relinked = [], linked = [], orphaned = [];
+  // Resolve a target authorId per book: keep if it exists; else match by name; else
+  // create a minimal author from the file so the book is never stranded.
+  const target = {};
+  for (const b of obj.books){
+    let id = b.authorId;
+    if (AUTHORS[id]){ linked.push(b.title); }
+    else {
+      const nm = (b.authorName || '').trim();
+      const nmId = nm ? byName[norm(nm)] : null;
+      if (nmId){ id = nmId; relinked.push(nm); }
+      else if (nm){
+        id = newAuthorId(nm);
+        const author = { id, group:'Imported', kind:'author', name:nm, years:'', nationality:'',
+          glyph:(nm[0] || 'A').slice(0, 2), color:(b.authorColor || 'var(--accent)'),
+          works:[], themes:[], core:'', voice:(nm + ' writes in their own considered voice.'), plural:false };
+        Store.addAuthor(author); AUTHORS[id] = author; byName[norm(nm)] = id;
+        if (!created.includes(nm)) created.push(nm);
+      } else { orphaned.push(b.title); }   // no name to attach to (rare)
+    }
+    target[b.id] = id;
+  }
   const recs = (obj.chunks || []).map(c => ({ key:c.key, bookId:c.bookId, i:c.i, chapter:c.chapter, text:c.text, vec:_b64ToF32(c.v) }));
   const B = 1500;
   for (let i = 0; i < recs.length; i += B) await chunksPutMany(recs.slice(i, i + B));
   for (const b of obj.books){
-    await bookPut({ id:b.id, authorId:b.authorId, title:b.title, lang:b.lang, chunkCount:b.chunkCount, createdAt:b.createdAt || Date.now(), status:'ready' });
+    await bookPut({ id:b.id, authorId:(target[b.id] || b.authorId), title:b.title, lang:b.lang,
+                    chunkCount:b.chunkCount, createdAt:b.createdAt || Date.now(), status:'ready' });
   }
-  return { books:obj.books.length, chunks:recs.length };
+  return { books:obj.books.length, chunks:recs.length, linked:linked.length, relinked, created, orphaned };
+}
+
+// ---- Authors export / import. Carries the FULL author profile (voice, style,
+// language, works, themes, colour…). Import is ADDITIVE and non-destructive: an
+// author whose name already exists here is SKIPPED, never overwritten. ----
+function exportAuthors(){
+  return { format:'marginalia-authors', version:1, exportedAt:new Date().toISOString(), authors:Store.getAuthors() };
+}
+function importAuthors(obj){
+  if (!obj || obj.format !== 'marginalia-authors' || !Array.isArray(obj.authors)) throw new Error('Not a Marginalia authors file.');
+  const norm = (s) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const existing = Store.getAuthors();
+  const byName = {}; existing.forEach(a => { if (a && a.name) byName[norm(a.name)] = true; });
+  const haveId = {}; existing.forEach(a => { if (a && a.id) haveId[a.id] = true; });
+  const added = [], skipped = [];
+  for (const a of obj.authors){
+    if (!a || !a.name){ continue; }
+    if (byName[norm(a.name)]){ skipped.push(a.name); continue; }   // same name already here → keep existing, skip
+    let id = a.id;
+    if (!id || haveId[id]) id = newAuthorId(a.name);               // avoid clobbering a different author on an id clash
+    const rec = Object.assign({}, a, { id });
+    Store.addAuthor(rec); AUTHORS[id] = rec;
+    byName[norm(a.name)] = true; haveId[id] = true;
+    added.push(a.name);
+  }
+  return { added, skipped };
 }
 
 // Retrieve passages for a question using Maximal Marginal Relevance: instead of
@@ -7534,9 +7591,9 @@ function renderSettings(){
 
   // --- Books & index: verify integrity + portable backup of the indexed library ---
   const booksCard = el('div', { class:'settingsCard' });
-  booksCard.appendChild(el('h3', {}, 'Books & index'));
+  booksCard.appendChild(el('h3', {}, 'Authors, books & index'));
   booksCard.appendChild(el('p', {},
-    'Your loaded books (text + the on-device search index) live only in this browser and are NOT part of the backup above. Verify they indexed fully, and export the whole index to carry it to another device without re-indexing.'));
+    'Your authors and your loaded books (text + the on-device search index) live only in this browser and are NOT part of the backup above. Move them to another device here — authors with their full profile, and books without re-indexing.'));
 
   const verifyBtn = el('button', { class:'btn secondary' }, 'Verify books');
   const verifyOut = el('div', { style:{ marginTop:'8px' } });
@@ -7563,6 +7620,7 @@ function renderSettings(){
 
   const exportBtn = el('button', { class:'btn secondary' }, 'Export books');
   exportBtn.onclick = async () => {
+    if (!confirm('Export the book INDEX only.\n\nThis file holds your books and their search index — but NOT your author profiles (voice, style, language, works, themes).\n\nTo carry authors too, also use “Export authors”, or the main backup.\n\nContinue?')) return;
     exportBtn.disabled = true; const old = exportBtn.textContent; exportBtn.textContent = 'Preparing…';
     try {
       const data = await exportBooksIndex();
@@ -7576,21 +7634,57 @@ function renderSettings(){
   const importBtn = el('button', { class:'btn secondary' }, 'Import books');
   importBtn.onclick = () => importInput.click();
   importInput.addEventListener('change', async () => {
-    const f = importInput.files && importInput.files[0]; if (!f) return;
+    const f = importInput.files && importInput.files[0]; if (!f){ return; }
+    if (!confirm('Importing books links each book to an author BY NAME.\n\nAny author NOT already on this device will be created with a BASIC profile (name only — no voice/style/language). Existing authors are never changed.\n\nFor full author settings, FIRST use “Import authors” (or restore your main backup), THEN import books.\n\nContinue importing books now?')){ importInput.value = ''; return; }
     importBtn.disabled = true; const old = importBtn.textContent; importBtn.textContent = 'Importing…';
     try {
       const obj = JSON.parse(await f.text());
       const r = await importBooksIndex(obj);
-      toast('Imported ' + r.books + ' book' + (r.books === 1 ? '' : 's') + ' — no re-indexing needed');
+      let msg = 'Imported ' + r.books + ' book' + (r.books === 1 ? '' : 's') + ' — no re-indexing needed';
+      if (r.created && r.created.length) msg += '. New author' + (r.created.length === 1 ? '' : 's') + ' created: ' + r.created.join(', ');
+      if (r.orphaned && r.orphaned.length) msg += '. ' + r.orphaned.length + ' book(s) had no author name and are unlinked';
+      toast(msg);
+      if (r.created && r.created.length) alert('Import complete.\n\n' + r.books + ' books imported.\n\nThese authors did not exist on this device and were created from the books file (basic profile — edit them in Authors, or restore your main backup to get their full settings):\n\n• ' + r.created.join('\n• '));
     } catch (e){ toast('Import failed: ' + (e.message || e)); }
     importBtn.textContent = old; importBtn.disabled = false; importInput.value = '';
   });
 
-  booksCard.appendChild(el('div', { style:{ display:'flex', gap:'8px', flexWrap:'wrap', marginTop:'8px' } }, verifyBtn, exportBtn, importBtn));
+  // Authors (full profiles) — additive import that never overwrites existing.
+  const exportAuthorsBtn = el('button', { class:'btn secondary' }, 'Export authors');
+  exportAuthorsBtn.onclick = () => {
+    const data = exportAuthors();
+    if (!data.authors.length){ toast('No authors to export'); return; }
+    _downloadText('marginalia-authors-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(data), 'application/json');
+    toast('Exported ' + data.authors.length + ' author' + (data.authors.length === 1 ? '' : 's') + ' (full profiles)');
+  };
+  const authorsImportInput = el('input', { type:'file', accept:'.json,application/json', style:{ display:'none' } });
+  const importAuthorsBtn = el('button', { class:'btn secondary' }, 'Import authors');
+  importAuthorsBtn.onclick = () => authorsImportInput.click();
+  authorsImportInput.addEventListener('change', async () => {
+    const f = authorsImportInput.files && authorsImportInput.files[0]; if (!f) return;
+    importAuthorsBtn.disabled = true; const old = importAuthorsBtn.textContent; importAuthorsBtn.textContent = 'Importing…';
+    try {
+      const r = importAuthors(JSON.parse(await f.text()));
+      let msg = 'Added ' + r.added.length + ' author' + (r.added.length === 1 ? '' : 's');
+      if (r.skipped.length) msg += ', skipped ' + r.skipped.length + ' already here';
+      toast(msg);
+      if (r.skipped.length) alert('Import authors — done.\n\nAdded: ' + (r.added.length ? r.added.join(', ') : '(none)') + '\n\nSkipped — same name already on this device, kept UNCHANGED:\n• ' + r.skipped.join('\n• '));
+    } catch (e){ toast('Import failed: ' + (e.message || e)); }
+    importAuthorsBtn.textContent = old; importAuthorsBtn.disabled = false; authorsImportInput.value = '';
+  });
+
+  booksCard.appendChild(el('p', { style:{ fontWeight:'600', margin:'14px 0 2px' } }, 'Authors'));
+  booksCard.appendChild(el('p', { style:{ fontSize:'11.5px', marginTop:0 } },
+    'Export your authors with their FULL profile (voice, style, language, works, themes, colour). Import is additive and safe: an author whose name is already on the target device is SKIPPED — never overwritten.'));
+  booksCard.appendChild(el('div', { style:{ display:'flex', gap:'8px', flexWrap:'wrap', marginTop:'6px' } }, exportAuthorsBtn, importAuthorsBtn));
+  booksCard.appendChild(authorsImportInput);
+
+  booksCard.appendChild(el('p', { style:{ fontWeight:'600', margin:'16px 0 2px' } }, 'Books (text + search index)'));
+  booksCard.appendChild(el('div', { style:{ display:'flex', gap:'8px', flexWrap:'wrap', marginTop:'6px' } }, verifyBtn, exportBtn, importBtn));
   booksCard.appendChild(importInput);
   booksCard.appendChild(verifyOut);
   booksCard.appendChild(el('p', { style:{ fontSize:'11.5px', marginTop:'8px' } },
-    'Tip: on a new device, first restore your main backup (which brings your authors), then Import books to get every indexed book back instantly. The books file is larger than the main backup because it contains the search index.'));
+    'Moving to a new device? Best order: Import authors (or restore the main backup) FIRST, then Import books — so every book links to a full author profile and no basic authors get created. The books file is larger because it holds the search index.'));
   screen.appendChild(booksCard);
 
   // --- Reset ---
