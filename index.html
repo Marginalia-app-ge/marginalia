@@ -1600,11 +1600,27 @@ function _booksDB(){
   });
 }
 function _idbReq(req){ return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); }); }
-async function booksList(){
+async function booksListRaw(){
   const db = await _booksDB();
   return _idbReq(db.transaction('books','readonly').objectStore('books').getAll());
 }
+// Default list hides books still being indexed, so a half-indexed book is never
+// used for search or answers (the "complete or hidden" guarantee).
+async function booksList(){ return (await booksListRaw()).filter(b => b.status !== 'indexing'); }
 async function booksForAuthor(authorId){ return (await booksList()).filter(b => b.authorId === authorId); }
+async function bookGet(id){
+  const db = await _booksDB();
+  return _idbReq(db.transaction('books','readonly').objectStore('books').get(id));
+}
+async function bookPatch(id, fields){
+  // Read then write as two separate transactions — avoids the "transaction not
+  // active" pitfall of awaiting between a get and a put inside one transaction
+  // (matters during rapid checkpointing on some browsers, Android included).
+  const rec = await bookGet(id);
+  if (!rec) return false;
+  Object.assign(rec, fields);
+  return bookPut(rec);
+}
 async function bookPut(book){
   const db = await _booksDB();
   const tx = db.transaction('books','readwrite'); tx.objectStore('books').put(book);
@@ -1882,6 +1898,23 @@ async function embedTexts(texts, kind, onProgress){
   }
   return out;
 }
+
+// Screen Wake Lock — keeps the device from sleeping while a book indexes, so the
+// slow on-device embedding isn't paused by the screen turning off. The lock is
+// auto-released when the page is hidden, so we re-acquire it on return.
+let _wakeLock = null, _wakeIndexing = false;
+async function acquireWakeLock(){
+  try {
+    if ('wakeLock' in navigator && !_wakeLock && document.visibilityState === 'visible'){
+      _wakeLock = await navigator.wakeLock.request('screen');
+      _wakeLock.addEventListener?.('release', () => { _wakeLock = null; });
+    }
+  } catch {}
+}
+async function releaseWakeLock(){ try { if (_wakeLock){ await _wakeLock.release(); } } catch {} _wakeLock = null; }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && _wakeIndexing) acquireWakeLock();
+});
 function _cosine(a, b){ let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; } // vectors are normalized
 
 // Index an EPUB end-to-end: parse → chunk → embed → store. onProgress gets stages.
@@ -1962,6 +1995,21 @@ function _titleFromFilename(fn){
     .replace(/\(?\s*(sk|org)\s*\)?/gi, '')
     .replace(/\s{2,}/g, ' ').replace(/[\s._-]+$/, '').replace(/^[\s._-]+/, '').trim();
 }
+// Fast 53-bit content hash — gives a book a STABLE id derived from its text, so
+// re-adding the same file resumes the same (possibly half-finished) index instead
+// of starting a brand-new one.
+function _cyrb53(str, seed = 0){
+  let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < str.length; i++){
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507); h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
 async function indexEpub(authorId, arrayBuffer, onProgress, filename){
   onProgress?.({ stage:'parsing' });
   const parsed = await parseBook(arrayBuffer, filename);
@@ -1970,14 +2018,105 @@ async function indexEpub(authorId, arrayBuffer, onProgress, filename){
   const { lang, chapters } = parsed;
   const chunks = chunkChapters(chapters);
   if (!chunks.length) throw new Error('No readable text found in this file. If it is a comic/scanned book (images only), there is no text to index.');
-  onProgress?.({ stage:'model' });
-  const vectors = await embedTexts(chunks.map(c => c.text), 'passage', (p) => onProgress?.({ stage:'embedding', ...p }));
-  const bookId = 'bk' + Date.now() + Math.random().toString(36).slice(2, 6);
-  const records = chunks.map((c, i) => ({ key: bookId + ':' + i, bookId, i, chapter:c.chapter, text:c.text, vec: vectors[i] }));
+
+  // Stable id from the content → re-adding the same book resumes, never duplicates.
+  const bookId = 'bk_' + _cyrb53(chunks.map(c => c.text).join('\u0001'));
+  const existing = await bookGet(bookId);
+  // Already fully indexed with the same content → nothing to do.
+  if (existing && existing.status !== 'indexing' && existing.chunkCount === chunks.length){
+    return { id:bookId, title:existing.title || title, lang:existing.lang || lang, chunkCount:chunks.length, already:true };
+  }
+  let start = (existing && existing.status === 'indexing') ? (existing.indexedCount || 0) : 0;
+  if (start < 0 || start > chunks.length) start = 0;
+
+  // The book is written as status:'indexing' and stays HIDDEN from search/answers
+  // (booksList filters it out) until every batch is saved — so a stop mid-way can
+  // never surface a partial book. The only state is "fully ready" or "still hidden".
+  await bookPut({ id:bookId, authorId, title, lang, chunkCount:chunks.length,
+                  createdAt:(existing && existing.createdAt) || Date.now(), status:'indexing', indexedCount:start });
+  if (start === 0){
+    // Clear any stale chunks from a previous abandoned attempt at this id.
+    try {
+      const db = await _booksDB();
+      const tx = db.transaction('chunks','readwrite');
+      const ks = await _idbReq(tx.objectStore('chunks').index('byBook').getAllKeys(IDBKeyRange.only(bookId)));
+      ks.forEach(k => tx.objectStore('chunks').delete(k));
+      await new Promise(r => { tx.oncomplete = r; tx.onerror = r; });
+    } catch {}
+  }
+
+  onProgress?.({ stage: start > 0 ? 'resume' : 'model', done:start, total:chunks.length });
+  const emb = await getEmbedder((p) => onProgress?.({ stage:'model', ...p }));
+  const BATCH = 24;
+  for (let i = start; i < chunks.length; i += BATCH){
+    const slice = chunks.slice(i, i + BATCH);
+    const res = await emb(slice.map(c => 'passage: ' + c.text), { pooling:'mean', normalize:true });
+    const arr = res.tolist();
+    const records = slice.map((c, j) => ({ key: bookId + ':' + (i + j), bookId, i:i + j, chapter:c.chapter, text:c.text, vec: Float32Array.from(arr[j]) }));
+    await chunksPutMany(records);                                   // batch persisted (atomic)
+    await bookPatch(bookId, { indexedCount: Math.min(i + BATCH, chunks.length) });   // checkpoint
+    onProgress?.({ stage:'embedding', done: Math.min(i + BATCH, chunks.length), total: chunks.length });
+    await new Promise(r => setTimeout(r, 0));   // yield to keep UI responsive
+  }
   onProgress?.({ stage:'saving' });
-  await chunksPutMany(records);
-  await bookPut({ id:bookId, authorId, title, lang, chunkCount:chunks.length, createdAt:Date.now() });
+  await bookPatch(bookId, { status:'ready', indexedCount: chunks.length });   // now visible everywhere
   return { id:bookId, title, lang, chunkCount:chunks.length };
+}
+
+// ---- Verify books: confirm each book is fully indexed (chunk count matches and
+// every chunk carries a vector). Read-only. ----
+async function verifyBooks(){
+  const books = await booksListRaw();
+  const report = [];
+  for (const b of books){
+    let chunks = []; try { chunks = await chunksForBook(b.id); } catch {}
+    const found = chunks.length;
+    const expected = (b.chunkCount != null) ? b.chunkCount : found;
+    const missingVec = chunks.filter(c => !c.vec || ((c.vec.length | 0) === 0)).length;
+    const indexing = b.status === 'indexing';
+    const ok = !indexing && found > 0 && found === expected && missingVec === 0;
+    report.push({ id:b.id, title:b.title || 'Untitled', author:(AUTHORS[b.authorId] && AUTHORS[b.authorId].name) || '—',
+                  status:b.status || 'ready', expected, found, missingVec, indexing, ok });
+  }
+  return report;
+}
+
+// ---- Export / import the book index (text + embeddings), so a restore on another
+// device skips re-indexing entirely. Vectors are stored as base64 Float32. ----
+function _f32ToB64(f){
+  const u8 = new Uint8Array(f.buffer, f.byteOffset, f.byteLength);
+  let s = ''; const CH = 0x8000;
+  for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+  return btoa(s);
+}
+function _b64ToF32(b64){
+  const s = atob(b64); const u8 = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
+  return new Float32Array(u8.buffer);
+}
+async function exportBooksIndex(){
+  const books = (await booksListRaw()).filter(b => b.status !== 'indexing');   // complete books only
+  const out = { format:'marginalia-books', version:1, exportedAt:new Date().toISOString(), books:[], chunks:[] };
+  for (const b of books){
+    out.books.push({ id:b.id, authorId:b.authorId, authorName:(AUTHORS[b.authorId] && AUTHORS[b.authorId].name) || '',
+                     title:b.title, lang:b.lang, chunkCount:b.chunkCount, createdAt:b.createdAt });
+    const cs = await chunksForBook(b.id);
+    cs.forEach(c => {
+      const v = (c.vec instanceof Float32Array) ? c.vec : Float32Array.from(c.vec || []);
+      out.chunks.push({ key:c.key, bookId:c.bookId, i:c.i, chapter:c.chapter, text:c.text, v:_f32ToB64(v) });
+    });
+  }
+  return out;
+}
+async function importBooksIndex(obj){
+  if (!obj || obj.format !== 'marginalia-books' || !Array.isArray(obj.books)) throw new Error('Not a Marginalia books file.');
+  const recs = (obj.chunks || []).map(c => ({ key:c.key, bookId:c.bookId, i:c.i, chapter:c.chapter, text:c.text, vec:_b64ToF32(c.v) }));
+  const B = 1500;
+  for (let i = 0; i < recs.length; i += B) await chunksPutMany(recs.slice(i, i + B));
+  for (const b of obj.books){
+    await bookPut({ id:b.id, authorId:b.authorId, title:b.title, lang:b.lang, chunkCount:b.chunkCount, createdAt:b.createdAt || Date.now(), status:'ready' });
+  }
+  return { books:obj.books.length, chunks:recs.length };
 }
 
 // Retrieve passages for a question using Maximal Marginal Relevance: instead of
@@ -4140,28 +4279,33 @@ function renderAuthor(id, seedRec){
       const f = fileInput.files && fileInput.files[0]; if (!f) return;
       attachBtn.disabled = true; progWrap.style.display = ''; bar.style.width = '5%';
       progStatus.textContent = 'Reading file\u2026';
+      _wakeIndexing = true; await acquireWakeLock();   // keep the screen awake while indexing
       try {
         const ab = await f.arrayBuffer();
         const book = await indexEpub(id, ab, (p) => {
           if (p.stage === 'parsing'){ progStatus.textContent = 'Reading the book\u2026'; bar.style.width = '8%'; }
-          else if (p.stage === 'model'){ progStatus.textContent = 'Preparing the language model (first time only, ~one download)\u2026'; bar.style.width = '12%'; }
+          else if (p.stage === 'resume'){ progStatus.textContent = 'Resuming where it stopped \u2014 ' + p.done + ' / ' + p.total + ' already done\u2026'; bar.style.width = (40 + (p.done / p.total) * 55) + '%'; }
+          else if (p.stage === 'model'){ progStatus.textContent = 'Preparing the language model (first time only, ~one download)\u2026'; if (parseFloat(bar.style.width) < 12) bar.style.width = '12%'; }
           else if (p.stage === 'model-download' && p.info){
             const pr = p.info.progress != null ? Math.round(p.info.progress) : null;
             progStatus.textContent = 'Downloading model' + (p.info.file ? ' (' + p.info.file + ')' : '') + (pr != null ? ' \u2014 ' + pr + '%' : '\u2026');
             if (pr != null) bar.style.width = (12 + pr * 0.28) + '%';
           } else if (p.stage === 'embedding'){
             const pct = Math.round((p.done / p.total) * 100);
-            progStatus.textContent = 'Indexing passages \u2014 ' + p.done + ' / ' + p.total;
+            progStatus.textContent = 'Indexing passages \u2014 ' + p.done + ' / ' + p.total + ' (keep this app open)';
             bar.style.width = (40 + pct * 0.55) + '%';
           } else if (p.stage === 'saving'){ progStatus.textContent = 'Saving\u2026'; bar.style.width = '98%'; }
         }, f.name);
-        bar.style.width = '100%'; progStatus.textContent = 'Added \u201c' + book.title + '\u201d (' + book.chunkCount + ' passages).';
+        bar.style.width = '100%';
+        progStatus.textContent = (book.already ? 'Already indexed: \u201c' : 'Added \u201c') + book.title + '\u201d (' + book.chunkCount + ' passages).';
         Store.setActiveBook(id, book.id);           // auto-activate the new book
-        toast('Book added \u2014 now speaking from it');
+        toast(book.already ? 'This book was already indexed' : 'Book added \u2014 now speaking from it');
         await refreshActiveBook(); drawSources();
       } catch (e){
-        progStatus.textContent = 'Could not add this book: ' + (e.message || e);
+        progStatus.textContent = 'Stopped: ' + (e.message || e) + ' \u2014 re-add the same file to resume where it left off.';
         bar.style.width = '0%'; attachBtn.disabled = false;
+      } finally {
+        _wakeIndexing = false; await releaseWakeLock();
       }
     });
     sourcesPanel.appendChild(fileInput);
@@ -7387,6 +7531,67 @@ function renderSettings(){
       })();
     }
   })();
+
+  // --- Books & index: verify integrity + portable backup of the indexed library ---
+  const booksCard = el('div', { class:'settingsCard' });
+  booksCard.appendChild(el('h3', {}, 'Books & index'));
+  booksCard.appendChild(el('p', {},
+    'Your loaded books (text + the on-device search index) live only in this browser and are NOT part of the backup above. Verify they indexed fully, and export the whole index to carry it to another device without re-indexing.'));
+
+  const verifyBtn = el('button', { class:'btn secondary' }, 'Verify books');
+  const verifyOut = el('div', { style:{ marginTop:'8px' } });
+  verifyBtn.onclick = async () => {
+    verifyBtn.disabled = true; verifyOut.replaceChildren(el('p', { style:{ fontSize:'12px' } }, 'Checking…'));
+    try {
+      const rep = await verifyBooks();
+      verifyOut.replaceChildren();
+      if (!rep.length){ verifyOut.appendChild(el('p', { style:{ fontSize:'12px' } }, 'No books loaded.')); }
+      else {
+        const allOk = rep.every(r => r.ok);
+        verifyOut.appendChild(el('p', { style:{ fontSize:'13px', color: allOk ? 'var(--accent)' : 'var(--danger)', margin:'2px 0 6px' } },
+          allOk ? ('✓ All ' + rep.length + ' book' + (rep.length === 1 ? '' : 's') + ' fully indexed.') : '⚠ Some books need attention:'));
+        rep.forEach(r => {
+          const line = r.ok ? ('✓ ' + r.title + ' — ' + r.found + ' passages')
+            : r.indexing ? ('⦿ ' + r.title + ' — still indexing (' + r.found + '/' + r.expected + '); re-add the file to finish')
+            : ('✗ ' + r.title + ' — ' + r.found + '/' + r.expected + ' passages' + (r.missingVec ? ', ' + r.missingVec + ' missing vectors' : '') + '; re-add this book');
+          verifyOut.appendChild(el('div', { style:{ fontSize:'12px', color: r.ok ? 'var(--dim)' : 'var(--danger)', padding:'1px 0' } }, line));
+        });
+      }
+    } catch (e){ verifyOut.replaceChildren(el('p', { style:{ fontSize:'12px', color:'var(--danger)' } }, 'Could not verify: ' + (e.message || e))); }
+    verifyBtn.disabled = false;
+  };
+
+  const exportBtn = el('button', { class:'btn secondary' }, 'Export books');
+  exportBtn.onclick = async () => {
+    exportBtn.disabled = true; const old = exportBtn.textContent; exportBtn.textContent = 'Preparing…';
+    try {
+      const data = await exportBooksIndex();
+      if (!data.books.length){ toast('No books to export'); }
+      else { _downloadText('marginalia-books-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(data), 'application/json'); toast('Exported ' + data.books.length + ' book' + (data.books.length === 1 ? '' : 's')); }
+    } catch (e){ toast('Export failed: ' + (e.message || e)); }
+    exportBtn.textContent = old; exportBtn.disabled = false;
+  };
+
+  const importInput = el('input', { type:'file', accept:'.json,application/json', style:{ display:'none' } });
+  const importBtn = el('button', { class:'btn secondary' }, 'Import books');
+  importBtn.onclick = () => importInput.click();
+  importInput.addEventListener('change', async () => {
+    const f = importInput.files && importInput.files[0]; if (!f) return;
+    importBtn.disabled = true; const old = importBtn.textContent; importBtn.textContent = 'Importing…';
+    try {
+      const obj = JSON.parse(await f.text());
+      const r = await importBooksIndex(obj);
+      toast('Imported ' + r.books + ' book' + (r.books === 1 ? '' : 's') + ' — no re-indexing needed');
+    } catch (e){ toast('Import failed: ' + (e.message || e)); }
+    importBtn.textContent = old; importBtn.disabled = false; importInput.value = '';
+  });
+
+  booksCard.appendChild(el('div', { style:{ display:'flex', gap:'8px', flexWrap:'wrap', marginTop:'8px' } }, verifyBtn, exportBtn, importBtn));
+  booksCard.appendChild(importInput);
+  booksCard.appendChild(verifyOut);
+  booksCard.appendChild(el('p', { style:{ fontSize:'11.5px', marginTop:'8px' } },
+    'Tip: on a new device, first restore your main backup (which brings your authors), then Import books to get every indexed book back instantly. The books file is larger than the main backup because it contains the search index.'));
+  screen.appendChild(booksCard);
 
   // --- Reset ---
   const resetCard = el('div', { class:'settingsCard' });
