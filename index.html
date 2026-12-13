@@ -66,7 +66,7 @@
     border:1px solid var(--border); border-radius:999px; padding:2px 9px; white-space:nowrap; }
   header .bkstatus:hover { border-color:var(--dim); color:var(--text); }
   header .bkstatus.on { color:#1D9E75; border-color:#1D9E75; }
-  header .bkstatus.warn { color:var(--accent); border-color:var(--accent); }
+  header .bkstatus.warn { color:#fff; background:#1D9E75; border-color:#1D9E75; font-weight:600; }
   header .bkstatus.off { color:var(--faint); }
   header .bkstatus.hidden { display:none; }
 
@@ -195,6 +195,9 @@
   }
   .btn:disabled { opacity:.35; cursor:default; }
   .btn.secondary { background:transparent; color:var(--text); border:1px solid var(--border); }
+  /* Eye-catching green call-to-action, e.g. "Reconnect backup". */
+  .btn.reconnectGreen { background:#1D9E75; color:#fff; border:1px solid #1D9E75; font-weight:600; }
+  .btn.reconnectGreen:hover { background:#17855f; border-color:#17855f; }
   .btn.danger { background:transparent; color:var(--danger); border:1px solid var(--danger); }
 
   .controls { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; align-items:center; }
@@ -853,28 +856,33 @@ function isIOS(){
 }
 
 const API = 'https://api.anthropic.com/v1/messages';
-const MODEL = 'claude-sonnet-5';
+const MODEL = 'claude-sonnet-5-5';
 // Built-in list, used only if the live Models API can't be reached (no key,
 // offline, or the call fails). When a key is present the real list is fetched.
 const FALLBACK_MODELS = [
-  { id:'claude-sonnet-5',   name:'Claude Sonnet 5 \u2014 recommended' },
-  { id:'claude-opus-4-8',   name:'Claude Opus 4.8 \u2014 deeper, dearer' },
-  { id:'claude-haiku-4-5',  name:'Claude Haiku 4.5 \u2014 fast, cheapest' },
-  { id:'claude-sonnet-4-6', name:'Claude Sonnet 4.6' },
-  { id:'claude-sonnet-4-5', name:'Claude Sonnet 4.5' },
+  { id:'claude-sonnet-5-5', name:'Claude Sonnet 5.5 \u2014 recommended' },
+  { id:'claude-sonnet-5',   name:'Claude Sonnet 5' },
+  { id:'claude-opus-5-5',   name:'Claude Opus 5.5 \u2014 deeper, dearer' },
+  { id:'claude-haiku-5-5',  name:'Claude Haiku 5.5 \u2014 fast, cheapest' },
+  { id:'claude-opus-4-8',   name:'Claude Opus 4.8' },
+  { id:'claude-haiku-4-5',  name:'Claude Haiku 4.5' },
 ];
 // Per-million-token prices (USD) for the cost meter. input / output / cache-read.
-// A best-effort table; when a model isn't listed we fall back to Sonnet-5 rates
-// and mark the figure approximate. The Console's Usage page is the ground truth.
+// A best-effort table; when a model isn't listed we fall back to Sonnet rates and
+// mark the figure approximate. The Console's Usage page is the ground truth.
 const MODEL_PRICING = {
+  'claude-sonnet-5-5': { in:2,  out:10, cache:0.20 },
   'claude-sonnet-5':   { in:2,  out:10, cache:0.20 },
   'claude-sonnet-4-6': { in:3,  out:15, cache:0.30 },
   'claude-sonnet-4-5': { in:3,  out:15, cache:0.30 },
-  'claude-opus-4-8':   { in:5,  out:25, cache:0.50 },
+  'claude-opus-5-5':   { in:5,  out:25, cache:0.25 },
   'claude-opus-5':     { in:5,  out:25, cache:0.50 },
+  'claude-opus-4-8':   { in:5,  out:25, cache:0.50 },
+  'claude-haiku-5-5':  { in:1,  out:5,  cache:0.10 },
   'claude-haiku-4-5':  { in:1,  out:5,  cache:0.10 },
-  'claude-fable-5':    { in:10, out:50, cache:0.25 },
+  'claude-fable-5-2':  { in:10, out:50, cache:0.25 },
   'claude-fable-5-1':  { in:10, out:50, cache:0.25 },
+  'claude-fable-5':    { in:10, out:50, cache:0.25 },
 };
 function estimateCost(u, modelId){
   const p = MODEL_PRICING[modelId];
@@ -926,9 +934,13 @@ function fillModelSelect(sel, selectedId, models){
   if (selectedId && !list.some(m => m.id === selectedId)){
     list.unshift({ id:selectedId, name:selectedId + ' (current)' });
   }
+  // Recommend the newest Sonnet available (same price as Sonnet 5, newer); fall
+  // back to Sonnet 5 if 5.5 isn't in this key's list.
+  const recId = list.some(m => m.id === 'claude-sonnet-5-5') ? 'claude-sonnet-5-5'
+              : list.some(m => m.id === 'claude-sonnet-5') ? 'claude-sonnet-5' : null;
   sel.replaceChildren(...list.map(m => {
     let label = m.name;
-    if (m.id === 'claude-sonnet-5' && !/recommend/i.test(label)) label += '  \u2014 recommended';
+    if (m.id === recId && !/recommend/i.test(label)) label += '  \u2014 recommended';
     const o = el('option', { value:m.id }, label);
     if (m.id === selectedId) o.selected = true;
     return o;
@@ -7529,7 +7541,7 @@ function renderSettings(){
       backupBlock.appendChild(noteEl);
       _bkSavedFolderName().then(name => {
         if (!name) return;
-        const reconnectBtn = el('button', { class:'btn secondary' }, 'Reconnect to \u201c' + name + '\u201d');
+        const reconnectBtn = el('button', { class:'btn reconnectGreen' }, '\u21bb Reconnect to \u201c' + name + '\u201d');
         reconnectBtn.onclick = async () => {
           try {
             if (!(await backupReconnect(true))){ toast('\u201c' + name + '\u201d could not be reopened \u2014 choose the folder again.'); return; }
