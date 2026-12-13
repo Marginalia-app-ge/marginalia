@@ -2112,7 +2112,10 @@ async function exportBooksIndex(){
 }
 async function importBooksIndex(obj){
   if (!obj || obj.format !== 'marginalia-books' || !Array.isArray(obj.books)) throw new Error('Not a Marginalia books file.');
-  const norm = (s) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  // Tolerant key for matching author names across devices: ignore case, spacing and
+  // punctuation, so "C. S. Lewis", "C.S. Lewis" and "CS Lewis" count as the same
+  // author (any script). Prevents near-duplicate authors on import.
+  const norm = (s) => (s || '').toLowerCase().normalize('NFKC').replace(/[\s\p{P}]+/gu, '');
   // Index existing authors by name, so a book finds its author even if this device
   // created that author independently (different id) — authors are keyed by a slug
   // of their name, so same name ⇒ same id, but this also covers edge cases.
@@ -2158,7 +2161,10 @@ function exportAuthors(){
 }
 function importAuthors(obj){
   if (!obj || obj.format !== 'marginalia-authors' || !Array.isArray(obj.authors)) throw new Error('Not a Marginalia authors file.');
-  const norm = (s) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  // Tolerant key for matching author names across devices: ignore case, spacing and
+  // punctuation, so "C. S. Lewis", "C.S. Lewis" and "CS Lewis" count as the same
+  // author (any script). Prevents near-duplicate authors on import.
+  const norm = (s) => (s || '').toLowerCase().normalize('NFKC').replace(/[\s\p{P}]+/gu, '');
   const existing = Store.getAuthors();
   const byName = {}; existing.forEach(a => { if (a && a.name) byName[norm(a.name)] = true; });
   const haveId = {}; existing.forEach(a => { if (a && a.id) haveId[a.id] = true; });
