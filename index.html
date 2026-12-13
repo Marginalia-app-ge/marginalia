@@ -1252,6 +1252,52 @@ const Store = {
     }
     // marginalia.apiKey is NOT touched.
   },
+
+  // Additive MERGE of a backup into this device: the union, nothing deleted.
+  // Records (history / bookmarks / passages) are matched by their unique id and
+  // only new ones are added; existing ones are kept exactly as they are. Authors
+  // are added when missing (matched by name, punctuation/spacing-insensitive) and
+  // never overwritten. Favourites are unioned. This device's own preferences and
+  // API key are left untouched. Use it to sync two devices without losing either.
+  async mergeSnapshot(snap){
+    if (!snap || typeof snap !== 'object' || !Array.isArray(snap.history) || !Array.isArray(snap.bookmarks)){
+      throw new Error('This file is not a Marginalia backup.');
+    }
+    const norm = (s) => (s || '').toLowerCase().normalize('NFKC').replace(/[\s\p{P}]+/gu, '');
+    // authors — add missing, keep existing
+    let authorsAdded = 0;
+    {
+      const existing = this.getAuthors();
+      const byName = {}, haveId = {};
+      existing.forEach(a => { if (a && a.name) byName[norm(a.name)] = true; if (a && a.id) haveId[a.id] = true; });
+      const merged = existing.slice();
+      for (const a of (snap.authors || [])){
+        if (!a || !a.name || byName[norm(a.name)]) continue;
+        let id = a.id; if (!id || haveId[id]) id = newAuthorId(a.name);
+        const rec = Object.assign({}, a, { id });
+        merged.push(rec); byName[norm(a.name)] = true; haveId[id] = true;
+        try { AUTHORS[id] = rec; } catch {}
+        authorsAdded++;
+      }
+      this.saveAuthors(merged);
+    }
+    // favourites — union
+    { const set = new Set(this.getFavs()); (snap.favs || []).forEach(x => set.add(x));
+      localStorage.setItem('marginalia.favs', JSON.stringify([...set])); }
+    // history / bookmarks / passages — union by id (newest first for records)
+    const unionById = (cur, incoming, sortByAt) => {
+      const ids = new Set(cur.map(r => r && r.id));
+      const add = (incoming || []).filter(r => r && r.id && !ids.has(r.id));
+      const out = cur.concat(add);
+      if (sortByAt) out.sort((a, b) => (b.at || 0) - (a.at || 0));
+      return { out, added: add.length };
+    };
+    const h = unionById(this.getHistory(), snap.history, true); this._histCache = h.out; await this._persist('history');
+    const b = unionById(this.getBookmarks(), snap.bookmarks, true); this._bmCache = b.out; await this._persist('bookmarks');
+    const p = unionById(this.getPassages(), Array.isArray(snap.passages) ? snap.passages : [], false); this._pasCache = p.out; await this._persist('passages');
+    this._changed();
+    return { authorsAdded, histAdded: h.added, bmAdded: b.added, pasAdded: p.added };
+  },
 };
 
 /* =====================================================================
@@ -3021,6 +3067,41 @@ function restoreFromFile(){
     try { snap = JSON.parse(await f.text()); }
     catch (e){ alert('That file could not be read as JSON.'); return; }
     confirmAndRestore(snap, f.name);
+  };
+  input.click();
+}
+
+// MERGE (additive) a backup into this device instead of replacing. Combined with
+// "Import books", this lets two devices sync so both end up with the union.
+async function confirmAndMerge(snap, sourceLabel){
+  const s = _snapshotSummary(snap);
+  const now = _snapshotSummary(Store.exportSnapshot());
+  const ok = confirm(
+    'Merge from ' + sourceLabel + '\n\n' +
+    'The file holds:   ' + s.history + ' items · ' + s.bookmarks + ' bookmarks · ' + s.authors + ' authors\n' +
+    'This device holds: ' + now.history + ' items · ' + now.bookmarks + ' bookmarks · ' + now.authors + ' authors\n\n' +
+    'MERGE adds what is missing here and keeps everything you already have — nothing is deleted or overwritten. New answers, bookmarks, notes, highlights, saved passages and authors are added; items already here stay as they are.\n\n' +
+    '(Books are separate — use “Import books” for those. Your preferences and API key are left untouched.)\n\n' +
+    'Merge now?'
+  );
+  if (!ok) return false;
+  let r;
+  try { r = await Store.mergeSnapshot(snap); }
+  catch (e){ alert('Merge failed — nothing was changed.\n\n' + (e.message || e)); return false; }
+  alert('Merged.\n\nAdded: ' + r.histAdded + ' items, ' + r.bmAdded + ' bookmarks, ' + r.pasAdded + ' saved passages, ' + r.authorsAdded + ' authors.\n\nMarginalia will now reload.');
+  location.reload();
+  return true;
+}
+function mergeFromFile(){
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = 'application/json,.json';
+  input.onchange = async () => {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    let snap;
+    try { snap = JSON.parse(await f.text()); }
+    catch (e){ alert('That file could not be read as JSON.'); return; }
+    confirmAndMerge(snap, f.name);
   };
   input.click();
 }
@@ -7566,6 +7647,12 @@ function renderSettings(){
         '\u201cRestore from a file\u2026\u201d reads any marginalia-backup.json you pick: an older snapshot, a copy carried from another computer, or the rescue file a previous restore left in your Downloads. On a phone this is the only way, since Android has no folder picker.'));
       backupBlock.appendChild(el('p', {},
         'Restoring replaces everything in this browser \u2014 bookmarks, history and saved authors \u2014 with the contents of the backup. It never merges. You are shown both sets of counts before anything changes, and a rescue copy of the current state downloads first, so a restore can be undone.'));
+
+      const mergeFileBtn = el('button', { class:'btn secondary', style:{ marginTop:'10px' } }, 'Merge from a file\u2026');
+      mergeFileBtn.onclick = () => mergeFromFile();
+      backupBlock.appendChild(el('div', {}, mergeFileBtn));
+      backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
+        '\u201cMerge from a file\u2026\u201d ADDS the contents of another device\u2019s backup to this one instead of replacing \u2014 the union, nothing lost. New answers, bookmarks, notes, highlights, saved passages and authors are added; anything already here is kept. To sync two devices fully, also use \u201cImport books\u201d for the book index. (Your preferences and API key are untouched.)'));
 
       const exportLink = el('a', { href:'#' }, 'Export answers as JSON');
       exportLink.addEventListener('click', (e) => {
