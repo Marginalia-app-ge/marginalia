@@ -3081,8 +3081,14 @@ function restoreFromFile(){
 async function confirmAndMerge(snap, sourceLabel){
   const s = _snapshotSummary(snap);
   const now = _snapshotSummary(Store.exportSnapshot());
+  // An "answers-only" export has history + bookmarks but no authors / passages
+  // keys. It would merge answers but silently bring no passages or authors.
+  const partial = !Array.isArray(snap.authors) || !Array.isArray(snap.passages);
+  const warn = partial
+    ? '⚠ This looks like an “Export answers as JSON” file — it has no authors or saved passages, so only answers/bookmarks would merge. For passages and authors, use the “Download full backup” file instead.\n\n'
+    : '';
   const ok = confirm(
-    'Merge from ' + sourceLabel + '\n\n' +
+    'Merge from ' + sourceLabel + '\n\n' + warn +
     'The file holds:   ' + s.history + ' items · ' + s.bookmarks + ' bookmarks · ' + s.authors + ' authors\n' +
     'This device holds: ' + now.history + ' items · ' + now.bookmarks + ' bookmarks · ' + now.authors + ' authors\n\n' +
     'MERGE adds what is missing here and keeps everything you already have — nothing is deleted or overwritten. New answers, bookmarks, notes, highlights, saved passages and authors are added; items already here stay as they are.\n\n' +
@@ -7690,6 +7696,15 @@ function renderSettings(){
       backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
         '\u201cMerge from a file\u2026\u201d ADDS the contents of another device\u2019s backup to this one instead of replacing \u2014 the union, nothing lost. New answers, bookmarks, notes, highlights, saved passages and authors are added; anything already here is kept. To sync two devices fully, also use \u201cImport books\u201d for the book index. (Your preferences and API key are untouched.)'));
 
+      const fullBtn = el('button', { class:'btn', style:{ marginTop:'10px' } }, '\u2b07 Download full backup');
+      fullBtn.onclick = () => {
+        _downloadJson('marginalia-backup-' + new Date().toISOString().slice(0,10) + '.json', Store.exportSnapshot());
+        toast('Full backup downloaded');
+      };
+      backupBlock.appendChild(el('div', {}, fullBtn));
+      backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
+        'The COMPLETE snapshot \u2014 authors, bookmarks, history, notes, highlights and saved passages (no API key). This is the file to carry to another device for \u201cMerge from a file\u2026\u201d or \u201cRestore from a file\u2026\u201d. On a phone use this, since Android has no backup folder. (Books are separate \u2014 use \u201cExport books\u201d for the index.)'));
+
       const exportLink = el('a', { href:'#' }, 'Export answers as JSON');
       exportLink.addEventListener('click', (e) => {
         e.preventDefault();
@@ -7698,7 +7713,7 @@ function renderSettings(){
         toast('Exported');
       });
       backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } }, exportLink,
-        ' \u2014 a readable file of your questions and answers, for reading or processing elsewhere. The full backup above is what restores.'));
+        ' \u2014 a readable file of your questions and answers only, for reading or processing elsewhere. It does NOT include authors or saved passages \u2014 do not use it to sync or restore. Use \u201cDownload full backup\u201d above for that.'));
 
       // Storage indicator — two honest halves.
       // 1) Working storage: localStorage against the ~5 MB browser cap — the
