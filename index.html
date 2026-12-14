@@ -100,6 +100,11 @@
     cursor:pointer; font-size:16px; line-height:1; color:var(--faint); padding:2px; z-index:2; }
   .favStar:hover { color:var(--accent); }
   .favStar.on { color:#E8B84B; }
+  .stubBadge { position:absolute; top:8px; left:10px; z-index:2;
+    display:inline-flex; align-items:center; gap:3px;
+    font-size:10px; font-weight:600; line-height:1; letter-spacing:.02em;
+    padding:3px 7px; border-radius:999px;
+    color:#8A6D1A; background:rgba(232,184,75,.16); border:1px solid rgba(232,184,75,.55); }
 
   /* Compact author list — plain alphabetical names */
   .authorCompact { display:flex; flex-direction:column; gap:2px; }
@@ -4204,6 +4209,18 @@ function recPlainText(rec){
   return rec.r || '';
 }
 
+// An author counts as "incomplete" when it has no grounding profile \u2014 no listed
+// works, themes or core description. The author editor requires at least one
+// work, so only book-import stubs (created to not strand an imported book) reach
+// this state; the badge flags them so they can be completed or re-imported.
+function authorIncomplete(a){
+  if (!a) return false;
+  const works  = Array.isArray(a.works)  ? a.works.filter(Boolean)  : [];
+  const themes = Array.isArray(a.themes) ? a.themes.filter(Boolean) : [];
+  const core   = (a.core || '').trim();
+  return works.length === 0 && themes.length === 0 && core === '';
+}
+
 function authorCard(a){
   const fav = Store.isFav(a.id);
   const card = el('div', {
@@ -4219,6 +4236,12 @@ function authorCard(a){
     el('div', { class:'cardMeta' }, `${a.years} \u00b7 ${a.nationality}`),
     el('div', { class:'cardThemes' }, a.themes.join(' \u00b7 ')),
   );
+  if (authorIncomplete(a)){
+    card.appendChild(el('span', {
+      class:'stubBadge',
+      title:'Basic profile \u2014 no works, themes or voice set. Answers rely only on the loaded books. Open the author to add details, or use \u201cImport authors\u201d to bring the full profile.',
+    }, '\u26a0 basic'));
+  }
   return card;
 }
 
@@ -4248,6 +4271,19 @@ function renderAuthor(id, seedRec){
     el('button', { class:'miniBtn', title:'Edit this author', onclick:() => renderAuthorEditor(a) }, 'Edit'),
   );
   screen.appendChild(hero);
+
+  if (authorIncomplete(a)){
+    const note = el('div', {
+      style:{ display:'flex', alignItems:'center', gap:'10px', flexWrap:'wrap',
+        fontSize:'12px', lineHeight:'1.5', color:'#8A6D1A',
+        background:'rgba(232,184,75,.12)', border:'1px solid rgba(232,184,75,.5)',
+        borderRadius:'10px', padding:'10px 12px', margin:'0 0 12px', maxWidth:'560px' } },
+      el('span', { style:{ flex:'1', minWidth:'220px' } },
+        '\u26a0 Basic profile \u2014 no works, themes or voice are set, so answers lean only on the loaded books. Add details, or use \u201cImport authors\u201d to bring the full profile.'),
+      el('button', { class:'miniBtn', onclick:() => renderAuthorEditor(a) }, 'Complete profile'),
+    );
+    screen.appendChild(note);
+  }
 
   screen.appendChild(el('div', { class:'worksLine' },
     el('b', {}, 'Speaks only from: '), a.works.join(' \u00b7 ')));
