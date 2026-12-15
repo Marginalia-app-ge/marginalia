@@ -46,7 +46,7 @@
   header nav { display:flex; gap:4px; flex:1; flex-wrap:wrap; }
   header nav button {
     background:transparent; border:1px solid var(--border); color:var(--text);
-    padding:6px 14px; border-radius:999px; font-size:13px;
+    padding:6px 14px; border-radius:999px; font-size:13px; white-space:nowrap;
   }
   header nav button.active { border-color:var(--accent); color:var(--accent); }
   .fontZoom { display:flex; gap:4px; flex-shrink:0; }
@@ -784,8 +784,8 @@
     .fontZoom { margin-left:auto; }
     header .bkstatus { font-size:10px; padding:2px 7px; }
     /* Sections get their own full-width line below the top row. */
-    header nav { order:5; flex-basis:100%; width:100%; gap:6px; margin-top:2px; }
-    header nav button { flex:1; min-width:0; text-align:center; padding:6px 4px; font-size:12px; }
+    header nav { order:5; flex-basis:100%; width:100%; gap:6px; margin-top:2px; justify-content:center; }
+    header nav button { flex:0 0 auto; text-align:center; padding:6px 11px; font-size:12px; }
 
     /* Library search: stack the controls; make the scope select full width. */
     .searchControls { flex-direction:column; align-items:stretch; gap:10px; }
@@ -3390,8 +3390,10 @@ function refreshBackupStatus(){
   });
 }
 
+let _subView = false;   // true while a detail screen (an author, compare, editor) is open
 function go(id){
   current = id;
+  _subView = false;
   window.scrollTo(0, 0);
   refreshNav();
   if (id === 'authors') renderAuthors();
@@ -4055,7 +4057,7 @@ function newAuthorId(name){
 }
 
 function renderAuthorEditor(existing){
-  current = 'authors'; refreshNav();
+  current = 'authors'; _subView = true; refreshNav();
   screen.innerHTML = ''; window.scrollTo(0, 0);
   const editing = !!existing;
   const a = existing || { works:[''], themes:[], color: AUTHOR_COLORS[Object.keys(AUTHORS).length % AUTHOR_COLORS.length], glyph:'', group:'', plural:false, kind:'person' };
@@ -4354,34 +4356,48 @@ async function generatePromptForAuthor(authorId, slotKey){
   const used = new Set(Store.getRecentSeeds(authorId));
   let pool = chunks.filter(c => !used.has(book.id + '::' + c.i));
   if (!pool.length) pool = chunks;                 // all seen recently \u2014 allow repeats
-  const seed = pool[Math.floor(Math.random() * pool.length)];
-  // Context window: the seed plus a couple of neighbours in the same chapter,
-  // so the question has a coherent passage to grow from. All verbatim.
   const byI = new Map(chunks.map(c => [c.i, c]));
-  const ctx = [];
-  for (const di of [0, 1, -1, 2]){
-    const c = byI.get(seed.i + di);
-    if (c && c.chapter === seed.chapter && !ctx.includes(c)) ctx.push(c);
-    if (ctx.length >= 3) break;
-  }
-  if (!ctx.includes(seed)) ctx.unshift(seed);
-  ctx.sort((a, b) => a.i - b.i);
-  const passages = ctx.map(c => ({ chapter: c.chapter || book.title, text: c.text }));
-  const sys = promptQuestionSystem(author, book, passages);
-  let out = '';
-  try {
-    out = await streamComplete({ system: sys, messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 260, onToken: () => {} });
-  } catch (e){ return null; }
-  const question = (out || '').trim().replace(/^["\u201c\u00ab]+|["\u201d\u00bb]+$/g, '').trim();
-  if (!question) return null;
-  Store.pushRecentSeed(authorId, book.id + '::' + seed.i);
-  return {
-    id: 'p' + Date.now() + Math.random().toString(36).slice(2, 6),
-    authorId, authorName: author.name, color: author.color || 'var(--accent)',
-    question, book: { id: book.id, title: book.title },
-    sources: captureSources(passages) || [],
-    slotKey: slotKey || '', at: Date.now(), status: 'unread',
+  // A kept question must actually read like a question. Models occasionally return
+  // a degenerate one-letter / one-word completion (e.g. a stray \u201cA\u201d); reject those
+  // and try another seed rather than storing a broken prompt.
+  const isGoodQuestion = (q) => {
+    if (!q) return false;
+    const s = q.replace(/\s+/g, ' ').trim();
+    return s.length >= 20 && s.split(' ').filter(Boolean).length >= 4;
   };
+  const tried = new Set();
+  for (let attempt = 0; attempt < 3; attempt++){
+    const avail = pool.filter(c => !tried.has(c.i));
+    if (!avail.length) break;
+    const seed = avail[Math.floor(Math.random() * avail.length)];
+    tried.add(seed.i);
+    // Context window: the seed plus a couple of neighbours in the same chapter,
+    // so the question has a coherent passage to grow from. All verbatim.
+    const ctx = [];
+    for (const di of [0, 1, -1, 2]){
+      const c = byI.get(seed.i + di);
+      if (c && c.chapter === seed.chapter && !ctx.includes(c)) ctx.push(c);
+      if (ctx.length >= 3) break;
+    }
+    if (!ctx.includes(seed)) ctx.unshift(seed);
+    ctx.sort((a, b) => a.i - b.i);
+    const passages = ctx.map(c => ({ chapter: c.chapter || book.title, text: c.text }));
+    let out = '';
+    try {
+      out = await streamComplete({ system: promptQuestionSystem(author, book, passages), messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 260, onToken: () => {} });
+    } catch (e){ return null; }   // network / key error \u2014 stop; the scheduler retries later
+    const question = (out || '').trim().replace(/^["\u201c\u00ab]+|["\u201d\u00bb]+$/g, '').trim();
+    if (!isGoodQuestion(question)) continue;   // degenerate \u2014 try a different seed
+    Store.pushRecentSeed(authorId, book.id + '::' + seed.i);
+    return {
+      id: 'p' + Date.now() + Math.random().toString(36).slice(2, 6),
+      authorId, authorName: author.name, color: author.color || 'var(--accent)',
+      question, book: { id: book.id, title: book.title },
+      sources: captureSources(passages) || [],
+      slotKey: slotKey || '', at: Date.now(), status: 'unread',
+    };
+  }
+  return null;
 }
 
 // Which time-slots are due today but not yet generated. slotKey = 'YYYY-MM-DD@HH:MM'.
@@ -4561,6 +4577,7 @@ function authorCard(a){
 function renderAuthor(id, seedRec){
   const a = AUTHORS[id];
   if (!a){ go('authors'); return; }
+  _subView = true;
   // If we weren't handed a specific record to resume, but there's a still-live
   // conversation with this author, resume it automatically.
   if (!seedRec){ const live = Store.activeConvoForAuthor(id); if (live) seedRec = live; }
@@ -5401,7 +5418,7 @@ let _cmpBookL = null, _cmpBookR = null;    // book ids (Sources mode)
 const _cmpLatestRec = (rid) => Store.getHistory().find(x => x.id === rid) || Store.getBookmarks().find(x => x.id === rid);
 
 async function renderCompare(){
-  current = 'authors'; refreshNav();
+  current = 'authors'; _subView = true; refreshNav();
   screen.innerHTML = ''; window.scrollTo(0, 0);
   screen.appendChild(el('button', { class:'backLink', onclick:() => go('authors') }, '← All authors'));
   screen.appendChild(el('h2', {}, 'Compare'));
@@ -8302,6 +8319,46 @@ Store.initRecords().catch(() => {}).then(() => {
     if (document.visibilityState === 'visible') runDuePrompts().catch(() => {});
   });
 });
+
+// Swipe horizontally (on touch screens) to move between the top-level sections,
+// in the same order as the nav. Ignored inside a detail screen, on form fields,
+// and on anything that itself scrolls sideways (the nav, source chips, tables),
+// and only for a clearly horizontal flick — so it never fights vertical scroll,
+// text selection, or an author conversation.
+(function enableSwipeNav(){
+  let x0 = 0, y0 = 0, t0 = 0, armed = false;
+  const scrollsHorizontally = (node) => {
+    for (let el = node; el && el !== document.body; el = el.parentElement){
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+      if (el.scrollWidth - el.clientWidth > 8){
+        const ox = getComputedStyle(el).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+    }
+    return false;
+  };
+  window.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1){ armed = false; return; }
+    const t = e.touches[0];
+    x0 = t.clientX; y0 = t.clientY; t0 = Date.now();
+    armed = !_subView && NAV.some(n => n[0] === current) && !scrollsHorizontally(e.target);
+  }, { passive:true });
+  window.addEventListener('touchend', (e) => {
+    if (!armed) return;
+    armed = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Date.now() - t0 > 600) return;
+    if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 2) return;   // must be a clear horizontal flick
+    const ids = NAV.map(n => n[0]);
+    const i = ids.indexOf(current);
+    if (i < 0) return;
+    const ni = dx < 0 ? i + 1 : i - 1;                                   // left → next, right → previous
+    if (ni < 0 || ni >= ids.length) return;
+    go(ids[ni]);
+  }, { passive:true });
+})();
 
 // Register the service worker (only when served over http/https, not file://).
 // It makes Chrome offer a proper "Install app" and enables an offline shell.
