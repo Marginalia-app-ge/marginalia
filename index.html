@@ -100,6 +100,20 @@
     cursor:pointer; font-size:16px; line-height:1; color:var(--faint); padding:2px; z-index:2; }
   .favStar:hover { color:var(--accent); }
   .favStar.on { color:#E8B84B; }
+  .navBadge { display:inline-flex; align-items:center; justify-content:center; min-width:17px; height:17px;
+    margin-left:6px; padding:0 5px; border-radius:999px; font-size:10.5px; font-weight:700; line-height:1;
+    background:var(--accent); color:#1a1205; vertical-align:middle; }
+  .promptCard { position:relative; background:var(--bgCard); border:1px solid var(--border); border-left:3px solid;
+    border-radius:12px; padding:16px 18px; margin-bottom:12px; }
+  .promptCard.unread { background:rgba(232,184,75,.06); }
+  .promptCard .pcDot { position:absolute; top:16px; right:16px; width:8px; height:8px; border-radius:50%; background:var(--accent); }
+  .promptCard .pcWho { font-weight:600; font-size:13px; }
+  .promptCard .pcQ { font-size:16px; line-height:1.55; margin:8px 0 10px; color:var(--text); }
+  .promptCard .pcSrc { font-size:11.5px; color:var(--faint); font-style:italic; margin-bottom:10px; }
+  .promptCard .pcRow { display:flex; gap:8px; flex-wrap:wrap; }
+  .promptOpening { border:1px dashed var(--border); border-left:3px solid; border-radius:12px; padding:14px 16px; margin-bottom:14px; }
+  .promptOpening .poLabel { font-size:11px; letter-spacing:.08em; text-transform:uppercase; opacity:.8; margin-bottom:6px; }
+  .promptOpening .poQ { font-size:16px; line-height:1.55; color:var(--text); }
   .stubBadge { position:absolute; top:8px; left:10px; z-index:2;
     display:inline-flex; align-items:center; gap:3px;
     font-size:10px; font-weight:600; line-height:1; letter-spacing:.02em;
@@ -975,7 +989,7 @@ function _lsArr(k){ try { return JSON.parse(localStorage.getItem(k) || '[]'); } 
 
 /* ---------- Store: settings in localStorage; records in IndexedDB ------------ */
 const Store = {
-  _histCache: null, _bmCache: null, _pasCache: null, _idbOk: false, _rdb: null,
+  _histCache: null, _bmCache: null, _pasCache: null, _promptsCache: null, _idbOk: false, _rdb: null,
   // Load records into memory once at boot, migrating any old localStorage copies
   // into IndexedDB (and freeing localStorage) so the 5 MB cap no longer applies.
   async initRecords(){
@@ -993,6 +1007,8 @@ const Store = {
     try { h = await _recGet(db, 'history'); } catch {}
     try { b = await _recGet(db, 'bookmarks'); } catch {}
     try { p = await _recGet(db, 'passages'); } catch {}
+    let pr = null; try { pr = await _recGet(db, 'prompts'); } catch {}
+    this._promptsCache = Array.isArray(pr) ? pr : [];
     const lsH = _lsArr('marginalia.history'), lsB = _lsArr('marginalia.bookmarks'), lsP = _lsArr('marginalia.passages');
     let migrated = false;
     if (h == null){ h = lsH; if (lsH.length){ try { await _recPut(db, 'history', h); migrated = true; } catch {} } }
@@ -1015,7 +1031,7 @@ const Store = {
   // Persist one record list. Returns a promise (awaited by restore). Fire-and-forget
   // for ordinary edits; falls back to localStorage if IndexedDB write fails.
   _persist(which){
-    const arr = which === 'history' ? this._histCache : (which === 'passages' ? this._pasCache : this._bmCache);
+    const arr = which === 'history' ? this._histCache : (which === 'passages' ? this._pasCache : (which === 'prompts' ? this._promptsCache : this._bmCache));
     if (this._idbOk && this._rdb){
       return _recPut(this._rdb, which, arr).catch(() => { try { localStorage.setItem('marginalia.' + which, JSON.stringify(arr)); } catch {} });
     }
@@ -1132,6 +1148,53 @@ const Store = {
   },
   togglePassage(p){ if (this.isPassageSaved(p.id)){ this.removePassage(p.id); return false; } this.savePassage(p); return true; },
 
+  // ---- Daily author prompts. Config in localStorage; the queue of generated
+  // prompts in the IndexedDB kv store under 'prompts' (same mechanism as history),
+  // so it survives and travels in the backup. A prompt:
+  //   { id, authorId, authorName, color, question, book:{id,title},
+  //     sources:[{chapter,text}], slotKey, at, status:'unread'|'read', convoId? }
+  getPromptCfg(){
+    try { const c = JSON.parse(localStorage.getItem('marginalia.promptCfg') || '{}');
+      return { enabled: !!c.enabled,
+        times: Array.isArray(c.times) && c.times.length ? c.times : ['09:00','21:00'],
+        authors: Array.isArray(c.authors) ? c.authors : [] };
+    } catch { return { enabled:false, times:['09:00','21:00'], authors:[] }; }
+  },
+  setPromptCfg(cfg){
+    const next = Object.assign({}, this.getPromptCfg(), cfg || {});
+    localStorage.setItem('marginalia.promptCfg', JSON.stringify({ enabled:!!next.enabled, times:next.times, authors:next.authors }));
+    this._changed();
+  },
+  getPrompts(){ return (this._promptsCache || []).slice(); },
+  addPrompt(p){
+    const a = this._promptsCache || (this._promptsCache = []);
+    if (a.find(x => x.id === p.id)) return false;
+    a.unshift(p); this._persist('prompts'); this._changed(); return true;
+  },
+  updatePrompt(id, mutate){
+    const a = this._promptsCache || []; const i = a.findIndex(x => x.id === id);
+    if (i >= 0){ mutate(a[i]); this._persist('prompts'); this._changed(); }
+  },
+  removePrompt(id){
+    this._promptsCache = (this._promptsCache || []).filter(x => x.id !== id);
+    this._persist('prompts'); this._changed();
+  },
+  unreadPromptCount(){ return (this._promptsCache || []).filter(p => p && p.status === 'unread').length; },
+  hasPromptForSlot(slotKey){ return (this._promptsCache || []).some(p => p && p.slotKey === slotKey); },
+  // Per-author ring of recently used seed chunk keys, so topics don't repeat.
+  getRecentSeeds(authorId){
+    try { const m = JSON.parse(localStorage.getItem('marginalia.promptSeeds') || '{}'); return Array.isArray(m[authorId]) ? m[authorId] : []; } catch { return []; }
+  },
+  pushRecentSeed(authorId, key, cap = 12){
+    try { const m = JSON.parse(localStorage.getItem('marginalia.promptSeeds') || '{}');
+      const arr = Array.isArray(m[authorId]) ? m[authorId] : [];
+      m[authorId] = [key].concat(arr.filter(k => k !== key)).slice(0, cap);
+      localStorage.setItem('marginalia.promptSeeds', JSON.stringify(m));
+    } catch {}
+  },
+  getPromptLastCheck(){ return parseInt(localStorage.getItem('marginalia.promptLastCheck') || '0', 10); },
+  setPromptLastCheck(ts){ localStorage.setItem('marginalia.promptLastCheck', String(ts)); },
+
   getHistory(){ return (this._histCache || []).slice(); },
   addHistory(rec){
     const h = this._histCache || (this._histCache = []);
@@ -1230,6 +1293,8 @@ const Store = {
       bookmarks: this.getBookmarks(),
       history: this.getHistory(),
       passages: this.getPassages(),
+      prompts: this.getPrompts(),
+      promptCfg: this.getPromptCfg(),
     };
   },
   // REPLACE, never merge — same discipline as Aether. Validates first.
@@ -1244,9 +1309,12 @@ const Store = {
     this._bmCache = snap.bookmarks || [];
     this._histCache = snap.history || [];
     this._pasCache = Array.isArray(snap.passages) ? snap.passages : [];   // backward-compatible
+    this._promptsCache = Array.isArray(snap.prompts) ? snap.prompts : [];
     await this._persist('bookmarks');
     await this._persist('history');
     await this._persist('passages');
+    await this._persist('prompts');
+    if (snap.promptCfg && typeof snap.promptCfg === 'object') this.setPromptCfg(snap.promptCfg);
     // Drop any stale localStorage copies so they don't shadow the restored data.
     try { localStorage.removeItem('marginalia.history'); localStorage.removeItem('marginalia.bookmarks'); localStorage.removeItem('marginalia.passages'); } catch {}
     if (snap.prefs && typeof snap.prefs === 'object'){
@@ -1300,8 +1368,10 @@ const Store = {
     const h = unionById(this.getHistory(), snap.history, true); this._histCache = h.out; await this._persist('history');
     const b = unionById(this.getBookmarks(), snap.bookmarks, true); this._bmCache = b.out; await this._persist('bookmarks');
     const p = unionById(this.getPassages(), Array.isArray(snap.passages) ? snap.passages : [], false); this._pasCache = p.out; await this._persist('passages');
+    const pr = unionById(this.getPrompts(), Array.isArray(snap.prompts) ? snap.prompts : [], true); this._promptsCache = pr.out; await this._persist('prompts');
+    // Prompt config (times / chosen authors) is a per-device preference — kept local, not merged.
     this._changed();
-    return { authorsAdded, histAdded: h.added, bmAdded: b.added, pasAdded: p.added };
+    return { authorsAdded, histAdded: h.added, bmAdded: b.added, pasAdded: p.added, promptsAdded: pr.added };
   },
 };
 
@@ -3099,7 +3169,7 @@ async function confirmAndMerge(snap, sourceLabel){
   let r;
   try { r = await Store.mergeSnapshot(snap); }
   catch (e){ alert('Merge failed — nothing was changed.\n\n' + (e.message || e)); return false; }
-  alert('Merged.\n\nAdded: ' + r.histAdded + ' items, ' + r.bmAdded + ' bookmarks, ' + r.pasAdded + ' saved passages, ' + r.authorsAdded + ' authors.\n\nMarginalia will now reload.');
+  alert('Merged.\n\nAdded: ' + r.histAdded + ' items, ' + r.bmAdded + ' bookmarks, ' + r.pasAdded + ' saved passages, ' + (r.promptsAdded || 0) + ' prompts, ' + r.authorsAdded + ' authors.\n\nMarginalia will now reload.');
   location.reload();
   return true;
 }
@@ -3264,16 +3334,21 @@ function el(tag, attrs, ...kids){
 }
 const screen = document.getElementById('screen');
 const navEl = document.getElementById('nav');
-const NAV = [['authors','Authors'], ['search','Search'], ['bookmarks','Bookmarks'], ['history','History'], ['settings','Settings']];
+const NAV = [['authors','Authors'], ['search','Search'], ['prompts','Prompts'], ['bookmarks','Bookmarks'], ['history','History'], ['settings','Settings']];
 let current = 'authors';
 
 function refreshNav(){
   navEl.innerHTML = '';
   for (const [id, label] of NAV){
-    navEl.appendChild(el('button', {
+    const btn = el('button', {
       class: current === id ? 'active' : '',
       onclick: () => go(id),
-    }, label));
+    }, label);
+    if (id === 'prompts'){
+      const n = Store.unreadPromptCount();
+      if (n > 0) btn.appendChild(el('span', { class:'navBadge' }, String(n)));
+    }
+    navEl.appendChild(btn);
   }
   const ks = document.getElementById('keyStatus');
   if (Store.getKey()){ ks.textContent = '\u2713 key set'; ks.className = 'keystatus ok'; }
@@ -3321,6 +3396,7 @@ function go(id){
   refreshNav();
   if (id === 'authors') renderAuthors();
   else if (id === 'search') renderSearch();
+  else if (id === 'prompts') renderPrompts();
   else if (id === 'bookmarks') renderBookmarks();
   else if (id === 'history') renderHistory();
   else if (id === 'settings') renderSettings();
@@ -4215,6 +4291,234 @@ function recPlainText(rec){
   return rec.r || '';
 }
 
+/* =====================================================================
+ * DAILY AUTHOR PROMPTS \u2014 an author poses YOU a question, from their books.
+ *
+ * Fidelity is the whole point: the question is generated from VERBATIM
+ * passages of the author's own books and nothing else \u2014 the same discipline
+ * as answers. Variety comes from a random seed passage, rotated across the
+ * author's works, with recently-used seeds excluded so topics don't repeat.
+ *
+ * No backend: prompts are generated in-app when a configured time has passed
+ * and the app is open + online + has an API key. They wait in the Prompts
+ * inbox until read. Device-local time throughout.
+ * =================================================================== */
+
+// Authors eligible to ask: chosen in settings AND actually have an indexed book.
+async function promptEligibleAuthors(){
+  const cfg = Store.getPromptCfg();
+  if (!cfg.authors.length) return [];
+  const books = await booksList();                 // ready books only (not indexing)
+  const withBooks = new Set(books.map(b => b.authorId));
+  return cfg.authors.filter(id => AUTHORS[id] && withBooks.has(id));
+}
+
+// Build the strict system prompt that makes the author ask ONE question,
+// arising ONLY from the given verbatim passages of one of their books.
+function promptQuestionSystem(author, book, passages){
+  const block = passages.map((p, i) => `[${i + 1}] (${p.chapter})\n\u00ab${p.text}\u00bb`).join('\n\n');
+  const voice = author.voice ? `Your voice: ${author.voice}\n` : '';
+  const top = `You are ${author.name}. Below are passages from your own book \u201c${book.title}\u201d.
+${voice}
+PASSAGES FROM \u201c${book.title}\u201d:
+${block}`;
+  const tail = `TASK: Turn to the reader and ask THEM a single, genuine question \u2014 the kind of question these passages make you want to put to a thoughtful reader. It should grow out of the concern alive in the passages above, in your own voice.
+
+ABSOLUTE RULES:
+- The question must arise ONLY from the passages above. Do not draw on any other work, any other edition, any outside knowledge, or even your own other books. Only the text above counts.
+- Ask ONE question. It may have a sentence or two of lead-in in your own voice, but it must end as a real question to the reader, not a lecture.
+- Do NOT answer it yourself, and do NOT explain that it comes from "the passages" \u2014 simply ask, as though the thought is yours.
+- Do not quote long stretches; a few words in quotation marks is fine if they carry weight, verbatim from the passages.
+- Keep it under about 70 words. Return ONLY the question text \u2014 no preamble, no quotation marks around the whole thing, no "Question:" label.`;
+  return [
+    { type:'text', text: top, cache_control:{ type:'ephemeral' } },
+    { type:'text', text: tail },
+  ];
+}
+
+// Generate one grounded question for a specific author. Returns a prompt object
+// (not yet stored) or null if the author can't be grounded right now.
+async function generatePromptForAuthor(authorId, slotKey){
+  const author = AUTHORS[authorId];
+  if (!author) return null;
+  let books = (await booksForAuthor(authorId)).filter(b => b.status !== 'indexing' && (b.chunkCount || 0) > 0);
+  if (!books.length) return null;
+  // Rotate across works: prefer a book other than the one used last for this author.
+  const recent = Store.getRecentSeeds(authorId);
+  const lastBookId = recent.length ? String(recent[0]).split('::')[0] : null;
+  if (books.length > 1 && lastBookId){ const others = books.filter(b => b.id !== lastBookId); if (others.length) books = others; }
+  const book = books[Math.floor(Math.random() * books.length)];
+  let chunks = await chunksForBook(book.id);
+  chunks = chunks.filter(c => c && c.text && c.text.replace(/\s+/g,' ').trim().length >= 160);
+  if (!chunks.length) return null;
+  const used = new Set(Store.getRecentSeeds(authorId));
+  let pool = chunks.filter(c => !used.has(book.id + '::' + c.i));
+  if (!pool.length) pool = chunks;                 // all seen recently \u2014 allow repeats
+  const seed = pool[Math.floor(Math.random() * pool.length)];
+  // Context window: the seed plus a couple of neighbours in the same chapter,
+  // so the question has a coherent passage to grow from. All verbatim.
+  const byI = new Map(chunks.map(c => [c.i, c]));
+  const ctx = [];
+  for (const di of [0, 1, -1, 2]){
+    const c = byI.get(seed.i + di);
+    if (c && c.chapter === seed.chapter && !ctx.includes(c)) ctx.push(c);
+    if (ctx.length >= 3) break;
+  }
+  if (!ctx.includes(seed)) ctx.unshift(seed);
+  ctx.sort((a, b) => a.i - b.i);
+  const passages = ctx.map(c => ({ chapter: c.chapter || book.title, text: c.text }));
+  const sys = promptQuestionSystem(author, book, passages);
+  let out = '';
+  try {
+    out = await streamComplete({ system: sys, messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 260, onToken: () => {} });
+  } catch (e){ return null; }
+  const question = (out || '').trim().replace(/^["\u201c\u00ab]+|["\u201d\u00bb]+$/g, '').trim();
+  if (!question) return null;
+  Store.pushRecentSeed(authorId, book.id + '::' + seed.i);
+  return {
+    id: 'p' + Date.now() + Math.random().toString(36).slice(2, 6),
+    authorId, authorName: author.name, color: author.color || 'var(--accent)',
+    question, book: { id: book.id, title: book.title },
+    sources: captureSources(passages) || [],
+    slotKey: slotKey || '', at: Date.now(), status: 'unread',
+  };
+}
+
+// Which time-slots are due today but not yet generated. slotKey = 'YYYY-MM-DD@HH:MM'.
+function duePromptSlots(){
+  const cfg = Store.getPromptCfg();
+  if (!cfg.enabled || !cfg.times.length) return [];
+  const now = new Date();
+  const y = now.getFullYear(), m = String(now.getMonth() + 1).padStart(2, '0'), d = String(now.getDate()).padStart(2, '0');
+  const today = y + '-' + m + '-' + d;
+  const due = [];
+  for (const t of cfg.times){
+    const mt = /^(\d{1,2}):(\d{2})$/.exec(t); if (!mt) continue;
+    const slotTime = new Date(now); slotTime.setHours(+mt[1], +mt[2], 0, 0);
+    if (now >= slotTime){
+      const key = today + '@' + t;
+      if (!Store.hasPromptForSlot(key)) due.push(key);
+    }
+  }
+  return due;
+}
+
+let _promptRunning = false;
+// Generate any prompts whose time has come. Safe to call often; it no-ops unless
+// a slot is genuinely due, and generates at most one prompt per due slot.
+async function runDuePrompts(){
+  if (_promptRunning) return;
+  const cfg = Store.getPromptCfg();
+  if (!cfg.enabled) return;
+  if (!Store.getKey()) return;                     // needs the API; try again next open
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const slots = duePromptSlots();
+  if (!slots.length){ Store.setPromptLastCheck(Date.now()); return; }
+  _promptRunning = true;
+  try {
+    const eligible = await promptEligibleAuthors();
+    if (!eligible.length) return;
+    let lastAuthor = null; let made = false;
+    for (const slotKey of slots){
+      // Pick a random eligible author, avoiding an immediate repeat when possible.
+      let pick = eligible[Math.floor(Math.random() * eligible.length)];
+      if (eligible.length > 1 && pick === lastAuthor){
+        const others = eligible.filter(a => a !== lastAuthor);
+        pick = others[Math.floor(Math.random() * others.length)];
+      }
+      let p = await generatePromptForAuthor(pick, slotKey);
+      // If that author couldn't ground, try the others once.
+      if (!p){ for (const alt of eligible){ if (alt === pick) continue; p = await generatePromptForAuthor(alt, slotKey); if (p){ pick = alt; break; } } }
+      if (p){ Store.addPrompt(p); lastAuthor = pick; made = true; }
+    }
+    Store.setPromptLastCheck(Date.now());
+    if (made){ try { refreshNav(); } catch {} if (current === 'prompts'){ try { renderPrompts(); } catch {} } }
+  } finally { _promptRunning = false; }
+}
+
+// The Prompts inbox: questions the authors have put to you, newest first.
+function renderPrompts(){
+  current = 'prompts'; refreshNav();
+  screen.innerHTML = ''; window.scrollTo(0, 0);
+  const cfg = Store.getPromptCfg();
+  screen.appendChild(el('h2', {}, 'Prompts'));
+  screen.appendChild(el('p', { class:'sub' },
+    'Questions the authors put to you \u2014 each one drawn only from their own books. Set the times and choose who may ask in ' ,
+    el('a', { href:'#', onclick:(e) => { e.preventDefault(); go('settings'); } }, 'Settings'), '.'));
+
+  const prompts = Store.getPrompts().slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+  if (!prompts.length){
+    const msg = !cfg.enabled
+      ? 'Daily prompts are off. Turn them on in Settings and choose which authors may ask you questions.'
+      : (!cfg.authors.length
+        ? 'No authors are chosen yet. In Settings, pick which authors may put questions to you.'
+        : 'No questions yet \u2014 the next one will appear here at your set time (while the app is open and online).');
+    screen.appendChild(el('p', { class:'empty' }, msg));
+    return;
+  }
+
+  const wasUnread = new Set(prompts.filter(p => p.status === 'unread').map(p => p.id));
+  for (const p of prompts){
+    const card = el('div', { class:'promptCard' + (wasUnread.has(p.id) ? ' unread' : ''), style:{ borderLeftColor: p.color || 'var(--accent)' } });
+    if (wasUnread.has(p.id)) card.appendChild(el('span', { class:'pcDot' }));
+    card.appendChild(el('div', { class:'pcWho', style:{ color: p.color || 'var(--accent)' } }, p.authorName || (AUTHORS[p.authorId] && AUTHORS[p.authorId].name) || 'Author'));
+    card.appendChild(el('div', { class:'pcQ' }, p.question));
+    const src = (p.sources && p.sources[0]) || null;
+    const bookTitle = p.book && p.book.title ? p.book.title : '';
+    if (bookTitle || src){
+      card.appendChild(el('div', { class:'pcSrc' },
+        'From ' + (bookTitle || 'their work') + (src && src.chapter ? ' \u00b7 ' + src.chapter : '')));
+    }
+    const row = el('div', { class:'pcRow' });
+    const respondBtn = el('button', { class:'btn' }, 'Respond');
+    respondBtn.onclick = () => openPromptConversation(p);
+    row.appendChild(respondBtn);
+    if (src && (p.book && p.book.id || bookTitle)){
+      const inBook = el('button', { class:'miniBtn' }, '\ud83d\udcd6 In book');
+      inBook.onclick = () => openBookReader({ bookId: p.book && p.book.id, bookTitle, chapter: src.chapter, text: src.text });
+      row.appendChild(inBook);
+      row.appendChild(savePassageBtn({ bookId: p.book && p.book.id, bookTitle, chapter: src.chapter, text: src.text, authorId: p.authorId, authorName: p.authorName, color: p.color }));
+    }
+    const dismiss = el('button', { class:'miniBtn danger' }, 'Dismiss');
+    dismiss.onclick = () => { if (confirm('Dismiss this question? It will be removed from your Prompts.')){ Store.removePrompt(p.id); renderPrompts(); } };
+    row.appendChild(dismiss);
+    card.appendChild(row);
+    screen.appendChild(card);
+  }
+  // Visiting the inbox marks everything read (clears the nav badge).
+  let changed = false;
+  for (const p of prompts){ if (p.status === 'unread'){ Store.updatePrompt(p.id, x => { x.status = 'read'; }); changed = true; } }
+  if (changed) refreshNav();
+}
+
+// Respond to a prompt: open a conversation with the author whose FIRST line is the
+// question they asked. The reply, and everything after, is grounded only in books.
+function openPromptConversation(prompt){
+  const a = AUTHORS[prompt.authorId];
+  if (!a){ toast('That author is no longer on this device.'); return; }
+  let rec = prompt.convoId ? (Store.getHistory().find(r => r.id === prompt.convoId)) : null;
+  if (!rec){
+    rec = { id:'r' + Date.now() + Math.random().toString(36).slice(2,6), kind:'conversation', active:true,
+      authorId: a.id, authorName: a.name, color: a.color, at: Date.now(), updatedAt: Date.now(),
+      openingQuestion: prompt.question, turns: [],
+      book: prompt.book && prompt.book.title ? prompt.book.title : null };
+    Store.addHistory(rec);
+    Store.updatePrompt(prompt.id, x => { x.status = 'read'; x.convoId = rec.id; });
+  }
+  renderAuthor(a.id, rec);
+}
+
+// When a conversation began from a Prompts question, keep the author aware that it
+// opened the exchange with that question — added to the system every turn. Handles
+// both system shapes (array of text blocks, or a plain string).
+function _augmentSystemWithOpening(sys, opening){
+  if (!opening) return sys;
+  const note = 'Earlier in THIS exchange you put a question to the reader, arising from your own work: «' + opening + '». They are now replying to it. Continue in your own voice, grounded ONLY in your books exactly as the rules above require. Do not restate the question — engage with what they say.';
+  if (Array.isArray(sys)) return sys.concat([{ type:'text', text: note }]);
+  if (typeof sys === 'string') return sys + '\n\n' + note;
+  return sys;
+}
+
 // An author counts as "incomplete" when it has no grounding profile \u2014 no listed
 // works, themes or core description. The author editor requires at least one
 // work, so only book-import stubs (created to not strand an imported book) reach
@@ -4560,6 +4864,7 @@ function renderAuthor(id, seedRec){
   }
 
   let _lastSources = null;   // passages fed to the author for the current answer
+  let promptOpening = null;  // set when this screen was opened from a Prompts question
   async function resolveSystem(q){
     _lastSources = null;
     if (activeBook){
@@ -4934,7 +5239,7 @@ function renderAuthor(id, seedRec){
       // Land at the question so the beginning of the answer is what you see.
       qB.scrollIntoView({ behavior:'smooth', block:'start' });
       showThinking(live, activeBook ? 'Searching \u201c' + activeBook.title + '\u201d\u2026' : '', a.color);
-      const sys = await resolveSystem(q);
+      const sys = _augmentSystemWithOpening(await resolveSystem(q), promptOpening);
       if (pinned){ pinned = null; drawPinned(); }   // one-shot anchor
       const msgs = convo.concat([{ role:'user', content:q }]);
       // reinforce language on the final user message only
@@ -5040,13 +5345,22 @@ function renderAuthor(id, seedRec){
   // If we were opened to resume/seed a conversation (from a card or Compare),
   // render its turns chronologically and switch straight into conversation mode.
   if (seedRec && seedRec.authorId === id){
+    promptOpening = seedRec.openingQuestion || null;
     const turns = recIsConversation(seedRec)
       ? seedRec.turns.slice()
-      : [{ role:'user', content:seedRec.q }, { role:'assistant', content:seedRec.r }];
+      : (seedRec.openingQuestion ? [] : [{ role:'user', content:seedRec.q }, { role:'assistant', content:seedRec.r }]);
     convo = turns.slice();
     convoRecId = seedRec.id;
     Store.upgradeToConversation(convoRecId);
     setConversationMode();
+    // A prompt-opened conversation: the author's question is the opening line,
+    // shown as the author speaking, before any of the reader's turns.
+    if (promptOpening){
+      const { body } = addABubble(null);
+      body.innerHTML = '';
+      body.appendChild(responseHTML(promptOpening));
+      if (!turns.length) ta.placeholder = `Reply to ${a.name}…`;
+    }
     // render chronologically: q, a, q, a ...
     let _lastBubble = null, _lastQ = '';
     for (let i = 0; i < turns.length; i += 2){
@@ -7553,6 +7867,75 @@ function renderSettings(){
   langCard.appendChild(langSel);
   screen.appendChild(langCard);
 
+  // --- Daily prompts (an author asks YOU a question, from their books) ---
+  {
+    const dpCard = el('div', { class:'settingsCard' });
+    dpCard.appendChild(el('h3', {}, 'Daily prompts'));
+    dpCard.appendChild(el('p', {}, 'Let an author put a question to you at set times — each question drawn ONLY from their own books, never any other source. Questions wait in the Prompts tab; they are written while the app is open and online (your API key is used).'));
+
+    const save = (patch) => Store.setPromptCfg(patch);
+    const enableRow = el('label', { class:'srcRadio', style:{ display:'flex', gap:'10px', alignItems:'center', marginBottom:'6px' } },
+      el('input', { type:'checkbox', checked: Store.getPromptCfg().enabled,
+        onchange:(e) => { save({ enabled: e.target.checked }); toast(e.target.checked ? 'Daily prompts on' : 'Daily prompts off'); } }),
+      el('span', {}, 'Enable daily prompts'));
+    dpCard.appendChild(enableRow);
+
+    // Times — one question per time. Add/remove.
+    dpCard.appendChild(el('div', { style:{ fontSize:'12.5px', fontWeight:'600', margin:'12px 0 4px' } }, 'Times (one question each)'));
+    const timesWrap = el('div', { style:{ display:'flex', flexDirection:'column', gap:'6px' } });
+    dpCard.appendChild(timesWrap);
+    const drawTimes = () => {
+      timesWrap.innerHTML = '';
+      const times = Store.getPromptCfg().times;
+      times.forEach((t, i) => {
+        const inp = el('input', { type:'time', class:'input', value:t, style:{ maxWidth:'140px' } });
+        inp.addEventListener('change', () => {
+          const arr = Store.getPromptCfg().times.slice(); arr[i] = inp.value || t;
+          const clean = [...new Set(arr.filter(Boolean))].sort();
+          save({ times: clean }); drawTimes();
+        });
+        const rm = el('button', { class:'miniBtn danger', title:'Remove this time' }, '✕');
+        rm.onclick = () => { const arr = Store.getPromptCfg().times.filter((_, j) => j !== i); save({ times: arr.length ? arr : [] }); drawTimes(); };
+        timesWrap.appendChild(el('div', { style:{ display:'flex', gap:'8px', alignItems:'center' } }, inp, rm));
+      });
+      const addBtn = el('button', { class:'miniBtn', style:{ marginTop:'2px' } }, '＋ Add time');
+      addBtn.onclick = () => {
+        const arr = Store.getPromptCfg().times.slice(); arr.push('12:00');
+        save({ times: [...new Set(arr)].sort() }); drawTimes();
+      };
+      timesWrap.appendChild(addBtn);
+    };
+    drawTimes();
+
+    // Authors who may ask — only those with an indexed book can be grounded.
+    dpCard.appendChild(el('div', { style:{ fontSize:'12.5px', fontWeight:'600', margin:'14px 0 4px' } }, 'Who may ask you'));
+    const authWrap = el('div', { style:{ display:'flex', flexDirection:'column', gap:'4px' } });
+    dpCard.appendChild(authWrap);
+    authWrap.appendChild(el('div', { class:'empty', style:{ fontSize:'12px' } }, 'Loading authors with books…'));
+    (async () => {
+      let withBooks = new Set();
+      try { withBooks = new Set((await booksList()).map(b => b.authorId)); } catch {}
+      const list = Store.getAuthors().filter(a => withBooks.has(a.id)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      authWrap.innerHTML = '';
+      if (!list.length){
+        authWrap.appendChild(el('div', { class:'empty', style:{ fontSize:'12px' } }, 'No authors have indexed books yet. Add a book to an author (in their Sources) first.'));
+        return;
+      }
+      list.forEach(a => {
+        const row = el('label', { class:'srcRadio', style:{ display:'flex', gap:'10px', alignItems:'center' } },
+          el('input', { type:'checkbox', checked: Store.getPromptCfg().authors.includes(a.id),
+            onchange:(e) => {
+              const cur = new Set(Store.getPromptCfg().authors);
+              if (e.target.checked) cur.add(a.id); else cur.delete(a.id);
+              save({ authors: [...cur] });
+            } }),
+          el('span', { style:{ color: a.color || 'var(--text)' } }, a.name));
+        authWrap.appendChild(row);
+      });
+    })();
+    screen.appendChild(dpCard);
+  }
+
   // --- Close-reading breadth (cost vs. how many chapters are read at once) ---
   const brCard = el('div', { class:'settingsCard' });
   brCard.appendChild(el('h3', {}, 'Close-reading breadth'));
@@ -7686,7 +8069,7 @@ function renderSettings(){
       restoreFileBtn.onclick = () => restoreFromFile();
       backupBlock.appendChild(el('div', {}, restoreFileBtn));
       backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
-        '\u201cRestore from a file\u2026\u201d reads any marginalia-backup.json you pick: an older snapshot, a copy carried from another computer, or the rescue file a previous restore left in your Downloads. On a phone this is the only way, since Android has no folder picker.'));
+        '\u201cRestore from a file\u2026\u201d reads any marginalia-backup.json you pick: an older snapshot, a copy carried from another device, or the rescue file a previous restore left in your Downloads. Use it when the backup folder above isn\u2019t available in your browser.'));
       backupBlock.appendChild(el('p', {},
         'Restoring replaces everything in this browser \u2014 bookmarks, history and saved authors \u2014 with the contents of the backup. It never merges. You are shown both sets of counts before anything changes, and a rescue copy of the current state downloads first, so a restore can be undone.'));
 
@@ -7703,7 +8086,7 @@ function renderSettings(){
       };
       backupBlock.appendChild(el('div', {}, fullBtn));
       backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
-        'The COMPLETE snapshot \u2014 authors, bookmarks, history, notes, highlights and saved passages (no API key). This is the file to carry to another device for \u201cMerge from a file\u2026\u201d or \u201cRestore from a file\u2026\u201d. On a phone use this, since Android has no backup folder. (Books are separate \u2014 use \u201cExport books\u201d for the index.)'));
+        'The COMPLETE snapshot \u2014 authors, bookmarks, history, notes, highlights and saved passages (no API key). This is the file to carry to another device for \u201cMerge from a file\u2026\u201d or \u201cRestore from a file\u2026\u201d. A one-tap download that works in any browser, handy when the backup folder above isn\u2019t available. (Books are separate \u2014 use \u201cExport books\u201d for the index.)'));
 
       const exportLink = el('a', { href:'#' }, 'Export answers as JSON');
       exportLink.addEventListener('click', (e) => {
@@ -7911,6 +8294,13 @@ Store.initRecords().catch(() => {}).then(() => {
   // drops write permission, so this succeeds only when the browser still grants it;
   // otherwise Settings shows a "Reconnect" button that asks with a click.
   backupReconnect(false).then(ok => { if (ok) queueBackup(); refreshBackupStatus(); });
+  // Daily author prompts: generate any that are due, now and periodically while the
+  // app stays open, and again when it returns to the foreground.
+  setTimeout(() => { runDuePrompts().catch(() => {}); }, 1500);
+  setInterval(() => { runDuePrompts().catch(() => {}); }, 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') runDuePrompts().catch(() => {});
+  });
 });
 
 // Register the service worker (only when served over http/https, not file://).
