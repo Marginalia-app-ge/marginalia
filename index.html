@@ -4517,8 +4517,8 @@ function renderPrompts(){
       const inBook = el('button', { class:'miniBtn' }, '\ud83d\udcd6 In book');
       inBook.onclick = () => openBookReader({ bookId: p.book && p.book.id, bookTitle, chapter: src.chapter, text: src.text });
       row.appendChild(inBook);
-      row.appendChild(savePassageBtn({ bookId: p.book && p.book.id, bookTitle, chapter: src.chapter, text: src.text, authorId: p.authorId, authorName: p.authorName, color: p.color }));
     }
+    row.appendChild(savePromptBtn(p));   // keep the QUESTION in Bookmarks \u2192 Saved
     const dismiss = el('button', { class:'miniBtn danger' }, 'Dismiss');
     dismiss.onclick = () => { if (confirm('Dismiss this question? It will be removed from your Prompts.')){ Store.removePrompt(p.id); renderPrompts(); } };
     row.appendChild(dismiss);
@@ -4531,20 +4531,59 @@ function renderPrompts(){
   if (changed) refreshNav();
 }
 
+// Build the record that represents a prompt's question (an author's opening question,
+// no replies yet). Shared by Save (→ Bookmarks) and Respond (→ live conversation).
+function makePromptRecord(prompt){
+  const a = AUTHORS[prompt.authorId] || {};
+  return {
+    id:'r' + Date.now() + Math.random().toString(36).slice(2,6), kind:'conversation', active:false,
+    authorId: prompt.authorId, authorName: prompt.authorName || a.name, color: prompt.color || a.color || 'var(--accent)',
+    at: prompt.at || Date.now(), updatedAt: Date.now(),
+    openingQuestion: prompt.question, turns: [],
+    book: prompt.book && prompt.book.title ? prompt.book.title : null,
+    sources: prompt.sources || [],
+  };
+}
+function _findPromptRecord(prompt){
+  const id = prompt.convoId || prompt.savedRecId;
+  if (!id) return null;
+  return Store.getHistory().find(r => r.id === id) || Store.getBookmarks().find(r => r.id === id) || null;
+}
+
+// Save — keep this question in Bookmarks (findable under Bookmarks → Saved).
+// A button that toggles saved/unsaved.
+function savePromptBtn(prompt){
+  const isSaved = () => !!(_findPromptRecord(prompt) && Store.isBookmarked((prompt.convoId || prompt.savedRecId)));
+  const btn = el('button', { class:'miniBtn' + (isSaved() ? ' on' : '') }, isSaved() ? '★ Saved' : '☆ Save');
+  const sync = () => { const s = isSaved(); btn.textContent = s ? '★ Saved' : '☆ Save'; btn.classList.toggle('on', s); };
+  btn.onclick = () => {
+    const id = prompt.convoId || prompt.savedRecId;
+    if (id && Store.isBookmarked(id)){
+      Store.removeBookmark(id); toast('Removed from Bookmarks');
+    } else {
+      let rec = _findPromptRecord(prompt) || makePromptRecord(prompt);
+      Store.addBookmark(rec);
+      Store.updatePrompt(prompt.id, x => { x.savedRecId = rec.id; });
+      prompt.savedRecId = rec.id;
+      toast('Saved to Bookmarks');
+    }
+    sync();
+  };
+  return btn;
+}
+
 // Respond to a prompt: open a conversation with the author whose FIRST line is the
 // question they asked. The reply, and everything after, is grounded only in books.
 function openPromptConversation(prompt){
   const a = AUTHORS[prompt.authorId];
   if (!a){ toast('That author is no longer on this device.'); return; }
-  let rec = prompt.convoId ? (Store.getHistory().find(r => r.id === prompt.convoId)) : null;
-  if (!rec){
-    rec = { id:'r' + Date.now() + Math.random().toString(36).slice(2,6), kind:'conversation', active:true,
-      authorId: a.id, authorName: a.name, color: a.color, at: Date.now(), updatedAt: Date.now(),
-      openingQuestion: prompt.question, turns: [],
-      book: prompt.book && prompt.book.title ? prompt.book.title : null };
-    Store.addHistory(rec);
-    Store.updatePrompt(prompt.id, x => { x.status = 'read'; x.convoId = rec.id; });
+  let rec = _findPromptRecord(prompt);
+  if (!rec){ rec = makePromptRecord(prompt); rec.active = true; Store.addHistory(rec); }
+  else {
+    if (!Store.getHistory().find(r => r.id === rec.id)) Store.addHistory(rec);   // was saved-only → bring into history
+    Store.setConvoActive(rec.id, true);
   }
+  Store.updatePrompt(prompt.id, x => { x.status = 'read'; x.convoId = rec.id; });
   renderAuthor(a.id, rec);
 }
 
