@@ -431,6 +431,7 @@
   .typeBadge.single { background:var(--bgElev); color:var(--faint); }
   .typeBadge.quotes { background:rgba(200,160,76,.16); color:var(--accent); }
   .typeBadge.analysis { background:rgba(122,92,188,.20); color:#9b7fd0; }
+  .typeBadge.prompt { background:rgba(29,158,117,.18); color:#1D9E75; }
   /* Floating source peek — a stacked window (opens over the reader) */
   .peekBackdrop { position:fixed; inset:0; z-index:3000; background:rgba(0,0,0,.5);
     display:flex; align-items:center; justify-content:center; padding:24px;
@@ -4283,7 +4284,12 @@ async function draftAuthor(name, field, isWork){
 /* ---- Record-type helpers (single vs conversation) --------------------- */
 function recIsConversation(rec){ return rec && rec.kind === 'conversation' && Array.isArray(rec.turns) && rec.turns.length > 0; }
 function recIsDebate(rec){ return rec && rec.kind === 'debate' && Array.isArray(rec.turns); }
+// A dialogue that began from a Prompts question the author put to the reader.
+// The author's opening question lives in rec.openingQuestion (not in turns), so it
+// must be rendered explicitly wherever a record is shown.
+function recIsPrompt(rec){ return !!(rec && rec.openingQuestion); }
 function recPreviewQ(rec){
+  if (recIsPrompt(rec)) return rec.openingQuestion;   // the author's own question titles the dialogue
   if (recIsDebate(rec)) return rec.topic || rec.title || '';
   if (recIsConversation(rec)){ const u = rec.turns.find(t => t.role === 'user'); return u ? u.content : ''; }
   return rec.q || '';
@@ -4297,10 +4303,11 @@ function recPlainText(rec){
     return (rec.topic ? 'Motion: ' + rec.topic + '\n\n' : '')
       + rec.turns.map(t => (t.role === 'user' ? 'You' + (t.to ? ' (to ' + t.to + ')' : '') : (t.name || 'Author')) + ': ' + t.content).join('\n\n');
   }
+  const opening = recIsPrompt(rec) ? ((rec.authorName || 'Author') + ': ' + rec.openingQuestion + '\n\n') : '';
   if (recIsConversation(rec)){
-    return rec.turns.map(t => (t.role === 'user' ? 'You: ' : (rec.authorName || 'Author') + ': ') + t.content).join('\n\n');
+    return opening + rec.turns.map(t => (t.role === 'user' ? 'You: ' : (rec.authorName || 'Author') + ': ') + t.content).join('\n\n');
   }
-  return rec.r || '';
+  return opening + (rec.r || '');
 }
 
 /* =====================================================================
@@ -6063,8 +6070,9 @@ function applyRecFilter(list, f){
   const terms = (f.q || '').toLowerCase().split(/\s+/).filter(Boolean);
   return list.filter(r => {
     if (terms.length){ const hay = recSearchText(r); if (!terms.every(t => hay.includes(t))) return false; }
-    if (f.type === 'conversation' && !recIsConversation(r)) return false;
-    if (f.type === 'single' && (recIsConversation(r) || recIsDebate(r) || r.quotesOnly || r.overview || r.compare || r.analysisOf)) return false;
+    if (f.type === 'prompt' && !recIsPrompt(r)) return false;
+    if (f.type === 'conversation' && (!recIsConversation(r) || recIsPrompt(r))) return false;
+    if (f.type === 'single' && (recIsConversation(r) || recIsPrompt(r) || recIsDebate(r) || r.quotesOnly || r.overview || r.compare || r.analysisOf)) return false;
     if (f.type === 'quotations' && !r.quotesOnly) return false;
     if (f.type === 'overview' && !r.overview) return false;
     if (f.type === 'compare' && !r.compare) return false;
@@ -6153,7 +6161,7 @@ function filterBar(fullList, f, onChange){
   if (f.tag !== 'all' && !tags.includes(f.tag)) f.tag = 'all';
 
   // Summary of what's currently active (shown beside the collapsed pill).
-  const typeLabel = { conversation:'Conversations', single:'Responses', quotations:'Quotations', overview:'Overviews', compare:'Compared', analysis:'Analyses', debate:'Debates' }[f.type] || '';
+  const typeLabel = { conversation:'Conversations', single:'Responses', prompt:'Prompts', quotations:'Quotations', overview:'Overviews', compare:'Compared', analysis:'Analyses', debate:'Debates' }[f.type] || '';
   const authorLabel = f.author === 'all' ? '' : _lastName((authors.find(([aid]) => aid === f.author) || [])[1] || '');
   const sourceLabel = f.source === 'all' ? '' : (f.source === 'general' ? 'General works' : '\uD83D\uDCD6 ' + f.source);
   const tagLabel = f.tag === 'all' ? '' : '#' + f.tag;
@@ -6177,7 +6185,7 @@ function filterBar(fullList, f, onChange){
     const panel = el('div', { class:'filterPanel' });
     const field = (label, node) => el('div', { class:'fField' }, el('span', { class:'fLabel' }, label), node);
     panel.appendChild(field('Type', _fselect(
-      [['all','All types'],['conversation','Conversations'],['single','Responses'],['analysis','Analyses'],['quotations','Quotations'],['overview','Overviews'],['compare','Compared'],['debate','Debates']], f.type,
+      [['all','All types'],['prompt','Prompts'],['conversation','Conversations'],['single','Responses'],['analysis','Analyses'],['quotations','Quotations'],['overview','Overviews'],['compare','Compared'],['debate','Debates']], f.type,
       v => { f.type = v; onChange(); })));
     if (authors.length > 1){
       panel.appendChild(field('Author', _fselect(
@@ -6948,7 +6956,7 @@ function _recMarkdown(rec){
   const when = new Date(rec.updatedAt || rec.at || Date.now());
   const dateStr = when.toLocaleDateString(undefined, { year:'numeric', month:'long', day:'numeric' });
   const isDebate = recIsDebate(rec);
-  const kind = isDebate ? 'Debate' : rec.overview ? 'Overview' : rec.quotesOnly ? 'Quotations' : (isConv ? 'Conversation' : 'Response');
+  const kind = recIsPrompt(rec) ? 'Prompt' : isDebate ? 'Debate' : rec.overview ? 'Overview' : rec.quotesOnly ? 'Quotations' : (isConv ? 'Conversation' : 'Response');
   const title = rec.title || recPreviewQ(rec) || (rec.authorName + ' — ' + kind);
   const meta = [rec.authorName || 'Author'];
   if (rec.book) meta.push('📖 ' + rec.book);
@@ -6956,6 +6964,8 @@ function _recMarkdown(rec){
   let md = '# ' + title + '\n\n' + '*' + meta.join('  ·  ') + '*\n\n---\n\n';
   const italRefs = t => String(t || '').replace(/\[[^\]\n]+\]/g, m => '*' + m + '*');
   const pair = (q, a) => (q ? ('**You:** ' + q.trim() + '\n\n') : '') + '**' + (rec.authorName || 'Author') + ':**\n\n' + italRefs((a || '').trim()) + '\n\n';
+  // A prompt dialogue opens with the author's own question.
+  if (recIsPrompt(rec)) md += '**' + (rec.authorName || 'Author') + ' asks:**\n\n' + italRefs(rec.openingQuestion.trim()) + '\n\n---\n\n';
   if (isDebate){
     if (rec.topic) md += '**Motion:** ' + rec.topic.trim() + '\n\n---\n\n';
     rec.turns.forEach(t => {
@@ -6968,7 +6978,7 @@ function _recMarkdown(rec){
       const a = rec.turns[i + 1] ? rec.turns[i + 1].content : '';
       md += pair(q, a) + '---\n\n';
     }
-  } else {
+  } else if (!recIsPrompt(rec)){
     md += pair(rec.q, rec.r);
   }
   md += _notesMarkdown(rec);
@@ -7293,8 +7303,14 @@ function openReader(rec, opts){
         body.appendChild(a);
       }
     });
-  } else if (isConv){
-    rec.turns.forEach((t, ti) => {
+  } else if (isConv || recIsPrompt(rec)){
+    if (recIsPrompt(rec)){
+      const a0 = el('div', { class:'turnA' });
+      a0.appendChild(el('span', { class:'turnLabel', style:{ color:rec.color || 'var(--accent)' } }, rec.authorName || 'Author'));
+      a0.appendChild(responseHTML(rec.openingQuestion));
+      body.appendChild(a0);
+    }
+    (rec.turns || []).forEach((t, ti) => {
       if (t.role === 'user'){
         body.appendChild(el('div', { class:'turnU' }, el('span', { class:'turnLabel' }, 'You'), t.content));
       } else {
@@ -7537,8 +7553,9 @@ function recCard(rec, opts = {}){
 
   // Header: author + timestamp, plus a type badge (Analysis / Conversation / \u2026).
   const isAnalysis = !!rec.analysisOf;
-  const badge = el('span', { class:'typeBadge ' + (isAnalysis ? 'analysis' : ((rec.overview || rec.quotesOnly || rec.compare || isDebate) ? 'quotes' : (isConv ? 'conv' : 'single'))) },
-    isAnalysis ? 'Analysis' : (isDebate ? ('Debate \u00b7 ' + recTurnCount(rec) + '\u00d7') : rec.overview ? 'Overview' : (rec.quotesOnly ? 'Quotations' : (rec.compare ? 'Compared' : (isConv ? `Conversation \u00b7 ${recTurnCount(rec)} \u00d7` : 'Response')))));
+  const isPrompt = recIsPrompt(rec);
+  const badge = el('span', { class:'typeBadge ' + (isPrompt ? 'prompt' : (isAnalysis ? 'analysis' : ((rec.overview || rec.quotesOnly || rec.compare || isDebate) ? 'quotes' : (isConv ? 'conv' : 'single')))) },
+    isPrompt ? (isConv ? `Prompt \u00b7 ${recTurnCount(rec)} \u00d7` : 'Prompt') : (isAnalysis ? 'Analysis' : (isDebate ? ('Debate \u00b7 ' + recTurnCount(rec) + '\u00d7') : rec.overview ? 'Overview' : (rec.quotesOnly ? 'Quotations' : (rec.compare ? 'Compared' : (isConv ? `Conversation \u00b7 ${recTurnCount(rec)} \u00d7` : 'Response'))))));
   const who = el('div', { class:'who', style:{ color:rec.color || 'var(--accent)' } },
     el('span', { class:'when' }, fmtDate(rec.updatedAt || rec.at)), rec.authorName, badge);
   if (rec.book) who.appendChild(el('span', { class:'bookBadge', title:'From the loaded book: ' + rec.book }, '\uD83D\uDCD6 ' + rec.book));
@@ -7561,9 +7578,16 @@ function recCard(rec, opts = {}){
         rBody.appendChild(a);
       }
     });
-  } else if (isConv){
+  } else if (isConv || isPrompt){
+    // A prompt dialogue opens with the author's own question, then any replies.
+    if (isPrompt){
+      const a0 = el('div', { class:'turnA' });
+      a0.appendChild(el('span', { class:'turnLabel', style:{ color:rec.color || 'var(--accent)' } }, rec.authorName || 'Author'));
+      a0.appendChild(responseHTML(rec.openingQuestion));
+      rBody.appendChild(a0);
+    }
     // Full transcript: alternating turns.
-    rec.turns.forEach(t => {
+    (rec.turns || []).forEach(t => {
       if (t.role === 'user'){
         rBody.appendChild(el('div', { class:'turnU' }, el('span', { class:'turnLabel' }, 'You'), t.content));
       } else {
