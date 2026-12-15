@@ -4334,14 +4334,17 @@ function promptQuestionSystem(author, book, passages){
 ${voice}
 PASSAGES FROM \u201c${book.title}\u201d:
 ${block}`;
+  const lang = langDisplayName(Store.getLang());
   const tail = `TASK: Turn to the reader and ask THEM a single, genuine question \u2014 the kind of question these passages make you want to put to a thoughtful reader. It should grow out of the concern alive in the passages above, in your own voice.
 
 ABSOLUTE RULES:
 - The question must arise ONLY from the passages above. Do not draw on any other work, any other edition, any outside knowledge, or even your own other books. Only the text above counts.
-- Ask ONE question. It may have a sentence or two of lead-in in your own voice, but it must end as a real question to the reader, not a lecture.
+- Write the whole question in ${lang}, regardless of the language of the passages. Translate your phrasing into ${lang}; only any short verbatim quotation keeps its original wording.
+- Ask ONE question. At most ONE short sentence of lead-in, then the question. The whole thing MUST be under 55 words and MUST end with a question mark (?).
+- Lead WITH the question if you cannot keep the lead-in to one short sentence. Never trail off \u2014 the last sentence is always the question itself.
 - Do NOT answer it yourself, and do NOT explain that it comes from "the passages" \u2014 simply ask, as though the thought is yours.
 - Do not quote long stretches; a few words in quotation marks is fine if they carry weight, verbatim from the passages.
-- Keep it under about 70 words. Return ONLY the question text \u2014 no preamble, no quotation marks around the whole thing, no "Question:" label.`;
+- Return ONLY the question text \u2014 no preamble, no quotation marks around the whole thing, no "Question:" label.`;
   return [
     { type:'text', text: top, cache_control:{ type:'ephemeral' } },
     { type:'text', text: tail },
@@ -4373,7 +4376,7 @@ async function generatePromptForAuthor(authorId, slotKey){
   const isGoodQuestion = (q) => {
     if (!q) return false;
     const s = q.replace(/\s+/g, ' ').trim();
-    return s.length >= 20 && s.split(' ').filter(Boolean).length >= 4;
+    return s.length >= 20 && s.split(' ').filter(Boolean).length >= 4 && /[?？؟;]/.test(s);
   };
   const tried = new Set();
   for (let attempt = 0; attempt < 3; attempt++){
@@ -4392,12 +4395,16 @@ async function generatePromptForAuthor(authorId, slotKey){
     if (!ctx.includes(seed)) ctx.unshift(seed);
     ctx.sort((a, b) => a.i - b.i);
     const passages = ctx.map(c => ({ chapter: c.chapter || book.title, text: c.text }));
-    let out = '';
+    let out = '', stop = '';
     try {
-      out = await streamComplete({ system: promptQuestionSystem(author, book, passages), messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 260, onToken: () => {} });
+      out = await streamComplete({ system: promptQuestionSystem(author, book, passages), messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 400, onToken: () => {}, onStop: (r) => { stop = r; } });
     } catch (e){ return null; }   // network / key error \u2014 stop; the scheduler retries later
-    const question = (out || '').trim().replace(/^["\u201c\u00ab]+|["\u201d\u00bb]+$/g, '').trim();
-    if (!isGoodQuestion(question)) continue;   // degenerate \u2014 try a different seed
+    if (stop === 'max_tokens') continue;       // was cut off mid-sentence \u2014 discard, try another seed
+    let question = (out || '').trim().replace(/^["\u201c\u00ab]+|["\u201d\u00bb]+$/g, '').trim();
+    // Keep only up to the final question mark, dropping any stray trailing text.
+    const lastQ = Math.max(question.lastIndexOf('?'), question.lastIndexOf('\uff1f'), question.lastIndexOf('\u061f'));
+    if (lastQ >= 0) question = question.slice(0, lastQ + 1).trim();
+    if (!isGoodQuestion(question)) continue;   // degenerate or not a question \u2014 try a different seed
     Store.pushRecentSeed(authorId, book.id + '::' + seed.i);
     return {
       id: 'p' + Date.now() + Math.random().toString(36).slice(2, 6),
