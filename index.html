@@ -1188,6 +1188,19 @@ const Store = {
   },
   unreadPromptCount(){ return (this._promptsCache || []).filter(p => p && p.status === 'unread').length; },
   hasPromptForSlot(slotKey){ return (this._promptsCache || []).some(p => p && p.slotKey === slotKey); },
+  // A slot is "done" once a prompt was generated for it — tracked persistently and
+  // independently of the live queue, so dismissing or clearing a prompt never makes
+  // the scheduler fire that same slot again. Keeps the last ~90 slot keys.
+  isSlotDone(slotKey){
+    try { return (JSON.parse(localStorage.getItem('marginalia.promptSlotsDone') || '[]')).includes(slotKey); } catch { return false; }
+  },
+  markSlotDone(slotKey){
+    try {
+      let a = JSON.parse(localStorage.getItem('marginalia.promptSlotsDone') || '[]');
+      if (!Array.isArray(a)) a = [];
+      if (!a.includes(slotKey)){ a.push(slotKey); a = a.slice(-90); localStorage.setItem('marginalia.promptSlotsDone', JSON.stringify(a)); }
+    } catch {}
+  },
   // Per-author ring of recently used seed chunk keys, so topics don't repeat.
   getRecentSeeds(authorId){
     try { const m = JSON.parse(localStorage.getItem('marginalia.promptSeeds') || '{}'); return Array.isArray(m[authorId]) ? m[authorId] : []; } catch { return []; }
@@ -4437,7 +4450,7 @@ function duePromptSlots(){
     const slotTime = new Date(now); slotTime.setHours(+mt[1], +mt[2], 0, 0);
     if (now >= slotTime){
       const key = today + '@' + t;
-      if (!Store.hasPromptForSlot(key)) due.push(key);
+      if (!Store.isSlotDone(key) && !Store.hasPromptForSlot(key)) due.push(key);
     }
   }
   return due;
@@ -4469,7 +4482,7 @@ async function runDuePrompts(){
       let p = await generatePromptForAuthor(pick, slotKey);
       // If that author couldn't ground, try the others once.
       if (!p){ for (const alt of eligible){ if (alt === pick) continue; p = await generatePromptForAuthor(alt, slotKey); if (p){ pick = alt; break; } } }
-      if (p){ Store.addPrompt(p); lastAuthor = pick; made = true; }
+      if (p){ Store.addPrompt(p); Store.markSlotDone(slotKey); lastAuthor = pick; made = true; }
     }
     Store.setPromptLastCheck(Date.now());
     if (made){ try { refreshNav(); } catch {} if (current === 'prompts'){ try { renderPrompts(); } catch {} } }
