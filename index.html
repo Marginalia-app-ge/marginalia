@@ -4347,7 +4347,7 @@ async function promptEligibleAuthors(){
 
 // Build the strict system prompt that makes the author ask ONE question,
 // arising ONLY from the given verbatim passages of one of their books.
-function promptQuestionSystem(author, book, passages){
+function promptQuestionSystem(author, book, passages, translate){
   const block = passages.map((p, i) => `[${i + 1}] (${p.chapter})\n\u00ab${p.text}\u00bb`).join('\n\n');
   const voice = author.voice ? `Your voice: ${author.voice}\n` : '';
   const top = `You are ${author.name}. Below are passages from your own book \u201c${book.title}\u201d.
@@ -4355,11 +4355,18 @@ ${voice}
 PASSAGES FROM \u201c${book.title}\u201d:
 ${block}`;
   const lang = langDisplayName(Store.getLang());
+  // Quote handling mirrors the answer pipeline so the reader gets the same
+  // tap-to-reveal-original behaviour: when "Translate quotations" is on and the
+  // book is in another language, a verbatim quote keeps its original AND carries a
+  // (trans.: \u2026) gloss, which the renderer turns into a show-original toggle.
+  const quoteLine = translate
+    ? `- Write the whole question in ${lang}. If you quote the passages verbatim, keep the quote in its ORIGINAL language inside \u00abguillemets\u00bb and immediately follow it with a translation into ${lang} in parentheses prefixed \u201ctrans.: \u201d \u2014 exactly in the form \u00aboriginal\u00bb (trans.: translation). Never leave a verbatim quotation without that (trans.: \u2026) gloss.`
+    : `- Write the whole question in ${lang}, regardless of the language of the passages. Translate your phrasing into ${lang}; only any short verbatim quotation keeps its original wording.`;
   const tail = `TASK: Turn to the reader and ask THEM a single, genuine question \u2014 the kind of question these passages make you want to put to a thoughtful reader. It should grow out of the concern alive in the passages above, in your own voice.
 
 ABSOLUTE RULES:
 - The question must arise ONLY from the passages above. Do not draw on any other work, any other edition, any outside knowledge, or even your own other books. Only the text above counts.
-- Write the whole question in ${lang}, regardless of the language of the passages. Translate your phrasing into ${lang}; only any short verbatim quotation keeps its original wording.
+${quoteLine}
 - Ask ONE question. At most ONE short sentence of lead-in, then the question. The whole thing MUST be under 55 words and MUST end with a question mark (?).
 - Lead WITH the question if you cannot keep the lead-in to one short sentence. Never trail off \u2014 the last sentence is always the question itself.
 - Do NOT answer it yourself, and do NOT explain that it comes from "the passages" \u2014 simply ask, as though the thought is yours.
@@ -4417,7 +4424,7 @@ async function generatePromptForAuthor(authorId, slotKey){
     const passages = ctx.map(c => ({ chapter: c.chapter || book.title, text: c.text }));
     let out = '', stop = '';
     try {
-      out = await streamComplete({ system: promptQuestionSystem(author, book, passages), messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 400, onToken: () => {}, onStop: (r) => { stop = r; } });
+      out = await streamComplete({ system: promptQuestionSystem(author, book, passages, translateActive(book)), messages:[{ role:'user', content:'Ask me your question.' }], maxTokens: 400, onToken: () => {}, onStop: (r) => { stop = r; } });
     } catch (e){ return null; }   // network / key error \u2014 stop; the scheduler retries later
     if (stop === 'max_tokens') continue;       // was cut off mid-sentence \u2014 discard, try another seed
     let question = (out || '').trim().replace(/^["\u201c\u00ab]+|["\u201d\u00bb]+$/g, '').trim();
