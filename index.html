@@ -4562,8 +4562,26 @@ function makePromptRecord(prompt){
     at: prompt.at || Date.now(), updatedAt: Date.now(),
     openingQuestion: prompt.question, turns: [],
     book: prompt.book && prompt.book.title ? prompt.book.title : null,
+    bookId: prompt.book && prompt.book.id ? prompt.book.id : null,
     sources: prompt.sources || [],
   };
+}
+
+// The "In book" button for a prompt dialogue \u2014 jumps to the passage the author's
+// opening question grew from. Works from the live view, the record and the reader.
+// Returns null when the record carries no source passage.
+function promptInBookBtn(rec){
+  const src = rec && Array.isArray(rec.sources) && rec.sources[0];
+  if (!src || (!rec.bookId && !rec.book)) return null;
+  const btn = el('button', { class:'miniBtn' }, '\uD83D\uDCD6 In book');
+  btn.onclick = async () => {
+    let bookId = rec.bookId;
+    if (!bookId && rec.book){                       // older records stored only the title
+      try { const b = (await booksList()).find(b => b.title === rec.book && (!rec.authorId || b.authorId === rec.authorId)); if (b) bookId = b.id; } catch {}
+    }
+    openBookReader({ bookId, bookTitle: rec.book, chapter: src.chapter, text: src.text });
+  };
+  return btn;
 }
 function _findPromptRecord(prompt){
   const id = prompt.convoId || prompt.savedRecId;
@@ -5460,6 +5478,8 @@ function renderAuthor(id, seedRec){
       const { body } = addABubble(null);
       body.innerHTML = '';
       body.appendChild(responseHTML(promptOpening));
+      const ib = promptInBookBtn(seedRec);
+      if (ib){ ib.style.marginTop = '8px'; body.appendChild(el('div', {}, ib)); }
       if (!turns.length) ta.placeholder = `Reply to ${a.name}…`;
     }
     // render chronologically: q, a, q, a ...
@@ -7368,6 +7388,8 @@ function openReader(rec, opts){
       const a0 = el('div', { class:'turnA' });
       a0.appendChild(el('span', { class:'turnLabel', style:{ color:rec.color || 'var(--accent)' } }, rec.authorName || 'Author'));
       a0.appendChild(responseHTML(rec.openingQuestion));
+      const ib = promptInBookBtn(rec);
+      if (ib){ ib.style.marginTop = '8px'; a0.appendChild(el('div', {}, ib)); }
       body.appendChild(a0);
     }
     (rec.turns || []).forEach((t, ti) => {
@@ -7674,6 +7696,8 @@ function recCard(rec, opts = {}){
   const cont = el('button', { class:'miniBtn' }, isDebate ? 'Continue debate' : (isConv || canContinueSingle ? 'Continue' : 'Ask again'));
   cont.addEventListener('click', () => { if (isDebate) renderDebate(rec); else renderAuthor(rec.authorId, (isConv || canContinueSingle) ? rec : undefined); });
   foot.appendChild(cont);
+  // A prompt dialogue keeps its link to the source passage the question grew from.
+  if (isPrompt){ const ib = promptInBookBtn(rec); if (ib) foot.appendChild(ib); }
   // Analyse this record with any author from the list.
   const analyzeBtn = el('button', { class:'miniBtn', title:'Have another author analyse this' }, '✦ Analyze');
   analyzeBtn.addEventListener('click', () => chooseAnalyst(rec));
