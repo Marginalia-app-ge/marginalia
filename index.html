@@ -882,13 +882,15 @@ function isIOS(){
 }
 
 const API = 'https://api.anthropic.com/v1/messages';
-const MODEL = 'claude-sonnet-5-5';
+const MODEL = 'claude-sonnet-5-6';
 // Built-in list, used only if the live Models API can't be reached (no key,
 // offline, or the call fails). When a key is present the real list is fetched.
 const FALLBACK_MODELS = [
-  { id:'claude-sonnet-5-5', name:'Claude Sonnet 5.5 \u2014 recommended' },
+  { id:'claude-sonnet-5-6', name:'Claude Sonnet 5.6 \u2014 recommended' },
+  { id:'claude-sonnet-5-5', name:'Claude Sonnet 5.5' },
   { id:'claude-sonnet-5',   name:'Claude Sonnet 5' },
-  { id:'claude-opus-5-5',   name:'Claude Opus 5.5 \u2014 deeper, dearer' },
+  { id:'claude-opus-5-6',   name:'Claude Opus 5.6 \u2014 deeper, dearer' },
+  { id:'claude-opus-5-5',   name:'Claude Opus 5.5' },
   { id:'claude-haiku-5-5',  name:'Claude Haiku 5.5 \u2014 fast, cheapest' },
   { id:'claude-opus-4-8',   name:'Claude Opus 4.8' },
   { id:'claude-haiku-4-5',  name:'Claude Haiku 4.5' },
@@ -897,11 +899,13 @@ const FALLBACK_MODELS = [
 // A best-effort table; when a model isn't listed we fall back to Sonnet rates and
 // mark the figure approximate. The Console's Usage page is the ground truth.
 const MODEL_PRICING = {
+  'claude-sonnet-5-6': { in:2,  out:10, cache:0.20 },
   'claude-sonnet-5-5': { in:2,  out:10, cache:0.20 },
   'claude-sonnet-5':   { in:2,  out:10, cache:0.20 },
   'claude-sonnet-4-6': { in:3,  out:15, cache:0.30 },
   'claude-sonnet-4-5': { in:3,  out:15, cache:0.30 },
-  'claude-opus-5-5':   { in:5,  out:25, cache:0.25 },
+  'claude-opus-5-6':   { in:4,  out:20, cache:0.25 },
+  'claude-opus-5-5':   { in:4,  out:20, cache:0.25 },
   'claude-opus-5':     { in:5,  out:25, cache:0.50 },
   'claude-opus-4-8':   { in:5,  out:25, cache:0.50 },
   'claude-haiku-5-5':  { in:1,  out:5,  cache:0.10 },
@@ -962,7 +966,8 @@ function fillModelSelect(sel, selectedId, models){
   }
   // Recommend the newest Sonnet available (same price as Sonnet 5, newer); fall
   // back to Sonnet 5 if 5.5 isn't in this key's list.
-  const recId = list.some(m => m.id === 'claude-sonnet-5-5') ? 'claude-sonnet-5-5'
+  const recId = list.some(m => m.id === 'claude-sonnet-5-6') ? 'claude-sonnet-5-6'
+              : list.some(m => m.id === 'claude-sonnet-5-5') ? 'claude-sonnet-5-5'
               : list.some(m => m.id === 'claude-sonnet-5') ? 'claude-sonnet-5' : null;
   sel.replaceChildren(...list.map(m => {
     let label = m.name;
