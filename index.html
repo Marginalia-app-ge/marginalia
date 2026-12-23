@@ -1169,19 +1169,34 @@ const Store = {
     try { const c = JSON.parse(localStorage.getItem('marginalia.promptCfg') || '{}');
       return { enabled: !!c.enabled,
         times: Array.isArray(c.times) && c.times.length ? c.times : ['09:00','21:00'],
-        authors: Array.isArray(c.authors) ? c.authors : [] };
-    } catch { return { enabled:false, times:['09:00','21:00'], authors:[] }; }
+        authors: Array.isArray(c.authors) ? c.authors : [],
+        keep: Number.isFinite(c.keep) ? c.keep : 50 };   // 0 = keep everything
+    } catch { return { enabled:false, times:['09:00','21:00'], authors:[], keep:50 }; }
   },
   setPromptCfg(cfg){
     const next = Object.assign({}, this.getPromptCfg(), cfg || {});
-    localStorage.setItem('marginalia.promptCfg', JSON.stringify({ enabled:!!next.enabled, times:next.times, authors:next.authors }));
+    localStorage.setItem('marginalia.promptCfg', JSON.stringify({ enabled:!!next.enabled, times:next.times, authors:next.authors, keep:next.keep }));
+    if (cfg && 'keep' in cfg) this.prunePrompts();   // apply a tighter cap at once
     this._changed();
   },
   getPrompts(){ return (this._promptsCache || []).slice(); },
   addPrompt(p){
     const a = this._promptsCache || (this._promptsCache = []);
     if (a.find(x => x.id === p.id)) return false;
-    a.unshift(p); this._persist('prompts'); this._changed(); return true;
+    a.unshift(p); this.prunePrompts(); this._persist('prompts'); this._changed(); return true;
+  },
+  // Keep the inbox from growing forever: retain the newest `keep` prompts and drop
+  // older ones you have ALREADY SEEN. Unread prompts are never auto-removed, and
+  // responded / saved ones are preserved anyway as their own History / Bookmarks
+  // records, so nothing you'd want is lost.
+  prunePrompts(){
+    const keep = this.getPromptCfg().keep;
+    if (!keep || keep <= 0) return;
+    const arr = this._promptsCache || [];
+    if (arr.length <= keep) return;
+    const newest = new Set(arr.slice().sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, keep).map(p => p.id));
+    const kept = arr.filter(p => newest.has(p.id) || p.status === 'unread');
+    if (kept.length !== arr.length){ this._promptsCache = kept; this._persist('prompts'); }
   },
   updatePrompt(id, mutate){
     const a = this._promptsCache || []; const i = a.findIndex(x => x.id === id);
@@ -8080,6 +8095,18 @@ function renderSettings(){
         authWrap.appendChild(row);
       });
     })();
+
+    // Auto-cleanup — keep the inbox from growing forever.
+    dpCard.appendChild(el('div', { style:{ fontSize:'12.5px', fontWeight:'600', margin:'14px 0 4px' } }, 'Keep at most'));
+    const keepSel = el('select', { class:'input', style:{ maxWidth:'180px' } });
+    [['25','25 questions'], ['50','50 questions'], ['100','100 questions'], ['200','200 questions'], ['0','Keep everything']]
+      .forEach(([v, lbl]) => keepSel.appendChild(el('option', { value:v }, lbl)));
+    keepSel.value = String(Store.getPromptCfg().keep);
+    keepSel.onchange = () => { save({ keep: parseInt(keepSel.value, 10) || 0 }); toast('Saved'); };
+    dpCard.appendChild(keepSel);
+    dpCard.appendChild(el('p', { style:{ fontSize:'11.5px' } },
+      'Older questions you have already seen are removed automatically once the inbox passes this number. Unread questions are never auto-removed, and ones you have responded to or saved are kept in History and Bookmarks \u2014 so nothing you want is lost. (Questions live in the browser\u2019s large store, not the small ~5 MB one.)'));
+
     screen.appendChild(dpCard);
   }
 
