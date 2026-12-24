@@ -2787,13 +2787,23 @@ async function verifyBookAnswer(answer, bookId){
   // Reference chapters: lenient match against known labels (either contains the other).
   const refs = _extractRefChapters(answer);
   const labelsNorm = [...idx.labels].map(_normForCheck);
+  // Does this book's table of contents use numeric labels at all? If every stored
+  // chapter label is a descriptive title (no digits), then a purely structural
+  // locator like "3.5" or "9.6" (Book 3, ch. 5) simply CANNOT be checked against
+  // it — the author is giving a valid, edition-independent pointer, not naming a
+  // fake chapter. We must not report that as "no known chapter". A descriptive
+  // reference that matches nothing is still flagged — that's a real invention.
+  const tocHasNumbers = labelsNorm.some(l => /\d/.test(l));
+  const isStructuralRef = s => /^\s*\d{1,3}(?:\s*[.:\u2013\u2014-]\s*\d{1,3})*\.?\s*$/.test(s);
   const badRefs = [];
   const seenRef = new Set();
   for (const r of refs){
     const nr = _normForCheck(r);
     if (!nr || seenRef.has(nr)) continue; seenRef.add(nr);
     const ok = labelsNorm.some(l => l === nr || l.includes(nr) || nr.includes(l));
-    if (!ok) badRefs.push(r);
+    if (ok) continue;
+    if (isStructuralRef(r) && !tocHasNumbers) continue;   // unverifiable locator, not a wrong one
+    badRefs.push(r);
   }
   return { quotes: quotes.length, badQuotes, refs: seenRef.size, badRefs };
 }
