@@ -102,6 +102,16 @@
     cursor:pointer; font-size:16px; line-height:1; color:var(--faint); padding:2px; z-index:2; }
   .favStar:hover { color:var(--accent); }
   .favStar.on { color:#E8B84B; }
+  .backupNag { display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+    font-size:12.5px; line-height:1.3; color:#8A6D1A;
+    background:rgba(232,184,75,.14); border-bottom:1px solid rgba(232,184,75,.4);
+    padding:7px 14px; }
+  .backupNag .bnText { flex:1; min-width:120px; }
+  .backupNag button { font-size:12px; padding:3px 10px; border-radius:999px; border:1px solid rgba(232,184,75,.6);
+    background:transparent; color:#8A6D1A; cursor:pointer; white-space:nowrap; }
+  .backupNag button.bnPrimary { background:#1D9E75; border-color:#1D9E75; color:#fff; font-weight:600; }
+  .backupNag button.bnClose { border:none; padding:3px 6px; font-size:14px; }
+  @media (max-width: 640px){ .backupNag { padding:6px 12px; font-size:12px; } }
   .navBadge { display:inline-flex; align-items:center; justify-content:center; min-width:17px; height:17px;
     margin-left:6px; padding:0 5px; border-radius:999px; font-size:10.5px; font-weight:700; line-height:1;
     background:var(--accent); color:#1a1205; vertical-align:middle; }
@@ -845,6 +855,7 @@
   <span class="keystatus" id="keyStatus"></span>
   <span class="bkstatus" id="bkStatus" title="Backup status — click for Settings"></span>
 </header>
+<div id="backupNag" class="backupNag" hidden></div>
 <main id="screen"></main>
 <div class="toast" id="toast"></div>
 
@@ -3308,6 +3319,44 @@ async function backupReconnect(interactive){
     if (await _bkPermission(dir, interactive)){ _backupDir = dir; startBackupSchedule(); refreshBackupStatus(); return true; }
   } catch (e){ console.warn('backup reconnect failed:', e); }
   return false;
+}
+
+/* ---- Backup reminder: a gentle, infrequent nudge when it has genuinely been a
+ * long time since the last real backup. It is driven ONLY by time-since-backup,
+ * never by whether the folder happens to be connected right now (that drops on
+ * every restart and is not a data-loss condition). Shown at most once per session,
+ * snoozed after dismissal, one compact line that fits a phone. ---- */
+let _backupNagShown = false;
+function backupWarnDays(){ const n = parseInt(localStorage.getItem('marginalia.backupWarnDays') || '14', 10); return Number.isFinite(n) ? n : 14; }
+function noteBackupMade(){ localStorage.setItem('marginalia.backupAt', String(Date.now())); }   // also for manual full backups
+function maybeShowBackupReminder(){
+  const nag = document.getElementById('backupNag');
+  if (!nag || _backupNagShown) return;
+  const days = backupWarnDays();
+  if (days <= 0) return;                              // reminders turned off
+  const snooze = parseInt(localStorage.getItem('marginalia.backupNagSnooze') || '0', 10);
+  if (Date.now() < snooze) return;
+  const hasData = (Store.getHistory().length + Store.getBookmarks().length + Store.getPassages().length) > 0;
+  if (!hasData) return;                               // nothing worth warning about yet
+  const at = parseInt(localStorage.getItem('marginalia.backupAt') || '0', 10);
+  const elapsed = at ? (Date.now() - at) / 86400000 : Infinity;
+  if (elapsed < days) return;                         // backed up recently enough
+  _backupNagShown = true;
+  nag.replaceChildren();
+  const label = at ? ('\u26A0 No backup in ' + Math.floor(elapsed) + ' days') : '\u26A0 Your work isn\u2019t backed up yet';
+  nag.appendChild(el('span', { class:'bnText' }, label));
+  const backBtn = el('button', { class:'bnPrimary' }, 'Back up');
+  backBtn.onclick = async () => {
+    nag.hidden = true;
+    if (_backupDir){ try { await backupRun(); toast('Backed up'); } catch { go('settings'); } }
+    else { _downloadJson('marginalia-backup-' + new Date().toISOString().slice(0,10) + '.json', Store.exportSnapshot()); noteBackupMade(); toast('Full backup downloaded'); }
+  };
+  const laterBtn = el('button', {}, 'Later');
+  laterBtn.onclick = () => { localStorage.setItem('marginalia.backupNagSnooze', String(Date.now() + 7 * 86400000)); nag.hidden = true; };
+  const closeBtn = el('button', { class:'bnClose', title:'Dismiss' }, '\u2715');
+  closeBtn.onclick = () => { localStorage.setItem('marginalia.backupNagSnooze', String(Date.now() + 7 * 86400000)); nag.hidden = true; };
+  nag.appendChild(backBtn); nag.appendChild(laterBtn); nag.appendChild(closeBtn);
+  nag.hidden = false;
 }
 
 function markBackupDirty(){ _backupDirty = true; }
@@ -8347,11 +8396,25 @@ function renderSettings(){
       const fullBtn = el('button', { class:'btn', style:{ marginTop:'10px' } }, '\u2b07 Download full backup');
       fullBtn.onclick = () => {
         _downloadJson('marginalia-backup-' + new Date().toISOString().slice(0,10) + '.json', Store.exportSnapshot());
+        noteBackupMade();   // a manual full backup counts \u2014 resets the reminder clock
         toast('Full backup downloaded');
       };
       backupBlock.appendChild(el('div', {}, fullBtn));
       backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
         'The COMPLETE snapshot \u2014 authors, bookmarks, history, notes, highlights and saved passages (no API key). This is the file to carry to another device for \u201cMerge from a file\u2026\u201d or \u201cRestore from a file\u2026\u201d. A one-tap download that works in any browser, handy when the backup folder above isn\u2019t available. (Books are separate \u2014 use \u201cExport books\u201d for the index.)'));
+
+      // Reminder frequency.
+      const remWrap = el('div', { style:{ marginTop:'12px', display:'flex', alignItems:'center', gap:'8px', flexWrap:'wrap' } });
+      remWrap.appendChild(el('span', { style:{ fontSize:'12.5px' } }, 'Remind me to back up:'));
+      const remSel = el('select', { class:'input', style:{ maxWidth:'190px' } });
+      [['7','if 7+ days pass'], ['14','if 14+ days pass'], ['30','if 30+ days pass'], ['0','Never']]
+        .forEach(([v, lbl]) => remSel.appendChild(el('option', { value:v }, lbl)));
+      remSel.value = String(backupWarnDays());
+      remSel.onchange = () => { localStorage.setItem('marginalia.backupWarnDays', remSel.value); localStorage.removeItem('marginalia.backupNagSnooze'); toast('Saved'); };
+      remWrap.appendChild(remSel);
+      backupBlock.appendChild(remWrap);
+      backupBlock.appendChild(el('p', { style:{ fontSize:'11.5px' } },
+        'A quiet one-line reminder appears at the top only when this many days have passed since your last real backup \u2014 never just because the backup folder needs reconnecting. It can be snoozed and shows at most once per session.'));
 
       const exportLink = el('a', { href:'#' }, 'Export answers as JSON');
       exportLink.addEventListener('click', (e) => {
@@ -8559,6 +8622,7 @@ Store.initRecords().catch(() => {}).then(() => {
   // drops write permission, so this succeeds only when the browser still grants it;
   // otherwise Settings shows a "Reconnect" button that asks with a click.
   backupReconnect(false).then(ok => { if (ok) queueBackup(); refreshBackupStatus(); });
+  setTimeout(() => { try { maybeShowBackupReminder(); } catch {} }, 2500);
   // Daily author prompts: generate any that are due, now and periodically while the
   // app stays open, and again when it returns to the foreground.
   setTimeout(() => { runDuePrompts().catch(() => {}); }, 1500);
