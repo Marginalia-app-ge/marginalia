@@ -4139,6 +4139,32 @@ function renderAuthorEditor(existing){
   });
   screen.appendChild(typeChips);
 
+  // ---- AI draft box when EDITING (e.g. completing a "basic" book-import author) ----
+  // Two sources: strictly from the author's own loaded books (grounded), or from the
+  // model's general knowledge. Either way it only fills the form — you review and Save.
+  if (editing){
+    const eBox = el('div', { class:'aiBox' });
+    eBox.appendChild(el('h4', {}, '\u2728 Fill in with AI (optional)'));
+    eBox.appendChild(el('p', {}, 'Draft this author\u2019s works, themes, core positions and voice. \u201cFill with AI\u201d uses the full thinker, and falls back to their loaded books when the model doesn\u2019t know them. Nothing is saved until you press Save \u2014 review and correct every field first.'));
+    const eStatus = el('span', { style:{ marginLeft:'10px', fontSize:'12px', color:'var(--dim)' } });
+    const bSmart = el('button', { class:'btn' }, '\u2728 Fill with AI');
+    const bBooks = el('button', { class:'btn secondary' }, 'Strictly from loaded texts');
+    const runDraft = async (fn) => {
+      if (!Store.getKey()){ toast('Set your API key in Settings first'); go('settings'); return; }
+      bSmart.disabled = bBooks.disabled = true; eStatus.textContent = 'Drafting\u2026';
+      try {
+        const d = await fn(); fillForm(d);
+        const src = d._source === 'books' ? 'from the loaded books' : (d._source === 'general' ? 'from general knowledge' : '');
+        eStatus.textContent = 'Drafted ' + src + ' \u2014 review the fields below, then Save.';
+      } catch (e){ eStatus.textContent = 'Draft failed: ' + (e.message || e); }
+      bSmart.disabled = bBooks.disabled = false;
+    };
+    bSmart.onclick = () => runDraft(() => draftAuthorSmart(a));
+    bBooks.onclick = () => runDraft(() => draftAuthorFromBooks(a));
+    eBox.appendChild(el('div', { style:{ display:'flex', gap:'8px', flexWrap:'wrap', alignItems:'center' } }, bSmart, bBooks, eStatus));
+    screen.appendChild(eBox);
+  }
+
   // ---- AI draft box (only when creating) ----
   let aiTitle = null, aiDesc = null, nameInAI = null, nameF = null;
   if (!editing){
@@ -4322,6 +4348,61 @@ async function draftAuthor(name, field, isWork){
   let obj; try { obj = JSON.parse(m[0]); } catch { throw new Error('could not read the draft'); }
   if (!obj.works || !obj.works.length) throw new Error('the model did not recognise this \u2014 add the details by hand');
   return obj;
+}
+
+// Draft a profile GROUNDED in the author's own loaded books — themes, core positions
+// and voice drawn ONLY from passages of their work, never from outside knowledge.
+// `works` is taken from the actual book titles (factual, not generated); biography
+// (years / nationality) is left for the user. The result fills the editor for review.
+async function draftAuthorFromBooks(author){
+  let books = (await booksForAuthor(author.id)).filter(b => b.status !== 'indexing' && (b.chunkCount || 0) > 0);
+  if (!books.length) throw new Error('this author has no indexed book to draw from');
+  const sample = [];
+  const perBook = Math.max(4, Math.ceil(16 / books.length));
+  for (const b of books){
+    const chunks = (await chunksForBook(b.id)).filter(c => c && c.text && c.text.replace(/\s+/g, ' ').trim().length >= 120);
+    if (!chunks.length) continue;
+    const step = Math.max(1, Math.floor(chunks.length / perBook));
+    for (let i = 0; i < chunks.length && sample.length < 18; i += step){
+      const c = chunks[i];
+      sample.push({ book: b.title, chapter: c.chapter || '', text: c.text.slice(0, 500) });
+    }
+  }
+  if (!sample.length) throw new Error('no readable text found in the books');
+  const titles = books.map(b => b.title);
+  const lang = langDisplayName(Store.getLang());
+  const block = sample.map((p, i) => `[${i + 1}] (${p.book}${p.chapter ? ', ' + p.chapter : ''})\n${p.text}`).join('\n\n');
+  const sys = `You build a faithful profile of a thinker for a scholarly tool, using ONLY the passages from their own work(s) given below. Use NOTHING beyond these passages \u2014 no outside biography, no other books, no general knowledge about this person.
+Return ONLY a JSON object (no prose, no code fences):
+{"themes": string[] (4 to 8 short theme phrases that genuinely recur in these passages),
+ "core": string (3 to 6 lines, each starting with "- ", each a central position actually present in these passages),
+ "voice": string (1 to 3 sentences on how the writing itself reads here \u2014 rhythm, temper, characteristic moves)}
+Write the themes, core and voice in ${lang}. Ground every point strictly in the passages; if the passages do not support a point, leave it out. Never invent.`;
+  const userMsg = `Author: ${author.name}\nWork(s): ${titles.join('; ')}\n\nPASSAGES:\n${block}`;
+  const raw = await streamComplete({ system: sys, messages: [{ role:'user', content: userMsg }], maxTokens: 900, onToken: () => {} });
+  const m = (raw || '').match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('no profile returned');
+  let obj; try { obj = JSON.parse(m[0]); } catch { throw new Error('could not read the draft'); }
+  obj.works = titles;                      // factual: the author's actual loaded books
+  delete obj.years; delete obj.nationality; // biography isn't in the books \u2014 leave for the user
+  obj._source = 'books';
+  return obj;
+}
+
+// Smart draft: represent the FULL thinker from the model's knowledge (richest profile,
+// real bibliography, fuller voice) — and only if the model doesn't recognise the author
+// fall back to a profile grounded strictly in their loaded books (the one trustworthy
+// source for an obscure, regional, or pseudonymous author). Either way the result just
+// fills the editor for review.
+async function draftAuthorSmart(author){
+  let genErr = null;
+  try { const d = await draftAuthor(author.name, author.group || '', author.kind === 'work'); d._source = 'general'; return d; }
+  catch (e){ genErr = e; }
+  try { return await draftAuthorFromBooks(author); }
+  catch (e2){
+    const noBooks = /no indexed book|no readable|did not recognise/i.test(e2.message || '');
+    throw new Error(noBooks ? (genErr && genErr.message ? genErr.message : (e2.message || 'could not draft')) : (e2.message || e2));
+  }
 }
 
 /* ---- Record-type helpers (single vs conversation) --------------------- */
