@@ -8285,10 +8285,10 @@ function renderSettings(){
     // validation either way, so turning it off reverts to Claude with nothing lost.
     const promptsOn = Store.getGkaPrompts();
     const canPrompts = !!(oaHas && Store.getGkaModel());
-    const pRow = el('label', { class:'srcRadio', style:{ display:'flex', gap:'10px', alignItems:'center', marginTop:'12px', opacity: canPrompts ? '1' : '0.5' } },
-      el('input', { type:'checkbox', checked: promptsOn, disabled: !canPrompts,
+    const pRow = el('label', { class:'srcRadio', style:{ display:'flex', gap:'10px', alignItems:'flex-start', marginTop:'12px', whiteSpace:'normal', opacity: canPrompts ? '1' : '0.5' } },
+      el('input', { type:'checkbox', checked: promptsOn, disabled: !canPrompts, style:{ flexShrink:'0', marginTop:'2px' },
         onchange:(e) => { Store.setGkaPrompts(e.target.checked); toast(e.target.checked ? 'Prompts questions \u2192 GPT' : 'Prompts questions \u2192 Claude'); } }),
-      el('span', {}, 'Also use it for \u201cPrompts\u201d questions (the questions authors put to you)'));
+      el('span', { style:{ flex:'1', minWidth:'0' } }, 'Also use it for \u201cPrompts\u201d questions (the questions authors put to you)'));
     oaCard.appendChild(pRow);
     oaCard.appendChild(el('p', { style:{ fontSize:'11.5px', color:'var(--faint)', marginBottom:0 } },
       oaHas ? 'Used only when Response language is Georgian; all other languages stay on Claude. The cost line then reflects OpenAI prices. Your key stays on this device and is sent only to OpenAI.'
