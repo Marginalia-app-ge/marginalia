@@ -1613,6 +1613,19 @@ Before you begin generating, verify: am I about to write in ${langName}? If not,
 // Translate raw API errors into a plain sentence a newcomer can act on.
 function friendlyModelError(raw){
   const t = String(raw || '');
+  // Georgian answers may be WRITTEN by OpenAI (GPT). Its errors arrive as
+  // "OpenAI <status>: ..." or "No OpenAI API key..." \u2014 name OpenAI, not Anthropic,
+  // and point at OpenAI billing, so the real cause is clear.
+  if (/\bOpenAI\b/i.test(t) || /insufficient_quota|api\.openai\.com/i.test(t)){
+    if (/No OpenAI API key/i.test(t)) return 'No OpenAI key saved \u2014 open Settings and add one under \u201cGeorgian answers via OpenAI\u201d, or switch that setting back to Claude.';
+    if (/insufficient_quota|exceeded your current quota|check your plan and billing/i.test(t)) return 'Your OpenAI account has no credit. Open platform.openai.com \u2192 Billing, add a little credit, then try again. (Georgian answers use OpenAI; in Settings you can switch \u201cFor Georgian answers\u201d back to Claude.)';
+    if (/\b401\b|invalid_api_key|incorrect api key|authentication/i.test(t)) return 'Your OpenAI key wasn\u2019t accepted. Open Settings and paste it again (it should start with sk-).';
+    if (/\b404\b|model_not_found|does not exist|do not have access/i.test(t)) return 'Your OpenAI key can\u2019t use this model. Pick another GPT model in Settings, or enable it at platform.openai.com.';
+    if (/\b403\b|permission/i.test(t)) return 'Your OpenAI key doesn\u2019t have access to this model. Check it at platform.openai.com.';
+    if (/\b429\b|rate.?limit/i.test(t)) return 'OpenAI is busy, rate-limiting, or out of credit right now. Wait a few seconds and try again, or check Billing at platform.openai.com.';
+    if (/Failed to fetch|NetworkError/i.test(t)) return 'Couldn\u2019t reach OpenAI \u2014 check your internet connection and try again.';
+    return 'Could not get an answer from OpenAI. ' + t.slice(0, 200);
+  }
   if (/No Anthropic API key/i.test(t)) return 'No API key yet \u2014 open Settings to add one (it takes a few minutes).';
   if (/credit balance is too low/i.test(t)) return 'Your Anthropic API account is out of credit. Open Settings \u2192 Anthropic API key, then add a little credit to your account and try again.';
   if (/\b401\b|authentication|invalid x-api-key|invalid_api_key/i.test(t)) return 'Your API key wasn\u2019t accepted. Open Settings and paste it again (it should start with sk-ant-).';
